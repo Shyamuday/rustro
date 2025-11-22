@@ -51,6 +51,10 @@ rsi_period = 14
 rsi_oversold = 30.0
 rsi_overbought = 70.0
 ema_period = 20
+# Trading symbols to monitor (loaded from hourly_data_tokens.json)
+# Leave empty to use all stocks from the JSON file
+trading_symbols = []  # e.g., ["RELIANCE", "TCS", "INFY"] or [] for all
+
 angel_one_client_code = "S736247"
 angel_one_password = "Lumia620@"
 angel_one_mpin = "1289"

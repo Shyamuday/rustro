@@ -332,6 +332,9 @@ pub struct Config {
     pub log_retention_days: u32,
     pub audit_trail_enabled: bool,
     
+    // Trading Symbols
+    pub trading_symbols: Vec<String>,  // Symbols to trade (empty = use all from hourly_data_tokens.json)
+    
     // Broker Credentials
     pub angel_one_client_code: String,
     pub angel_one_password: String,

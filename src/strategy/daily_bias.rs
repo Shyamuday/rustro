@@ -152,6 +152,62 @@ impl DailyBiasCalculator {
             no_trade_count,
         }
     }
+
+    /// Detect stocks with opposite hourly trend (candidates for monitoring)
+    /// Returns stocks where daily trend is opposite to hourly trend
+    pub fn find_opposite_trend_candidates(
+        biases: &[DailyBias],
+        hourly_bars_map: &HashMap<String, Vec<Bar>>,
+        hourly_adx_period: usize,
+        hourly_adx_threshold: f64,
+    ) -> Vec<DailyBias> {
+        use crate::strategy::indicators::calculate_adx;
+        
+        let mut candidates = Vec::new();
+
+        for bias in biases {
+            // Skip NoTrade biases
+            if bias.bias == BiasDirection::NoTrade {
+                continue;
+            }
+
+            // Get hourly bars for this stock
+            if let Some(hourly_bars) = hourly_bars_map.get(&bias.spot_token) {
+                if hourly_bars.len() < hourly_adx_period + 1 {
+                    continue;
+                }
+
+                // Calculate hourly ADX
+                if let Some((hourly_adx, hourly_plus_di, hourly_minus_di)) = 
+                    calculate_adx(hourly_bars, hourly_adx_period) 
+                {
+                    // Check if hourly trend is opposite to daily trend
+                    let is_opposite = match bias.bias {
+                        BiasDirection::CE => {
+                            // Daily bullish, check if hourly is bearish
+                            hourly_adx >= hourly_adx_threshold && hourly_minus_di > hourly_plus_di
+                        }
+                        BiasDirection::PE => {
+                            // Daily bearish, check if hourly is bullish
+                            hourly_adx >= hourly_adx_threshold && hourly_plus_di > hourly_minus_di
+                        }
+                        BiasDirection::NoTrade => false,
+                    };
+
+                    if is_opposite {
+                        info!("🎯 Candidate found: {} - Daily: {}, Hourly: {} (opposite)", 
+                              bias.underlying, 
+                              bias.bias.as_str(),
+                              if hourly_plus_di > hourly_minus_di { "CE" } else { "PE" });
+                        candidates.push(bias.clone());
+                    }
+                }
+            }
+        }
+
+        info!("✅ Found {} opposite trend candidates", candidates.len());
+        candidates
+    }
 }
 
 /// Summary of bias calculations

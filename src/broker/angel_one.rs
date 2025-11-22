@@ -94,8 +94,18 @@ struct CandleResponse {
     message: String,
     #[serde(rename = "errorcode")]
     _error_code: Option<String>,
-    data: Option<Vec<Vec<String>>>,
+    data: Option<Vec<CandleData>>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CandleValue {
+    String(String),
+    Number(f64),
+    Integer(i64),
+}
+
+type CandleData = Vec<CandleValue>;
 
 #[derive(Debug, Deserialize)]
 struct LtpResponse {
@@ -415,11 +425,23 @@ impl AngelOneClient {
         from_date: DateTime<Utc>,
         to_date: DateTime<Utc>,
     ) -> Result<Vec<Bar>> {
+        self.get_candles_with_exchange(symbol_token, "NSE", interval, from_date, to_date).await
+    }
+    
+    /// Get historical candle data with specific exchange
+    pub async fn get_candles_with_exchange(
+        &self,
+        symbol_token: &str,
+        exchange: &str,
+        interval: &str,
+        from_date: DateTime<Utc>,
+        to_date: DateTime<Utc>,
+    ) -> Result<Vec<Bar>> {
         let tokens = self.token_manager.get_tokens().await
             .ok_or_else(|| TradingError::TokenExpired("No tokens available".to_string()))?;
         
         let candle_req = CandleRequest {
-            exchange: "NFO".to_string(),
+            exchange: exchange.to_string(),
             symbol_token: symbol_token.to_string(),
             interval: interval.to_string(),
             from_date: from_date.format("%Y-%m-%d %H:%M").to_string(),
@@ -433,14 +455,31 @@ impl AngelOneClient {
             .header("Authorization", format!("Bearer {}", tokens.jwt_token))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
+            .header("X-UserType", "USER")
+            .header("X-SourceID", "WEB")
+            .header("X-ClientLocalIP", "127.0.0.1")
+            .header("X-ClientPublicIP", "127.0.0.1")
+            .header("X-MACAddress", "00:00:00:00:00:00")
             .header("X-PrivateKey", &self.api_key)
             .json(&candle_req)
             .send()
             .await?;
         
         let body = response.text().await?;
+        
+        // Debug: log response for troubleshooting
+        if body.is_empty() || body.len() < 10 {
+            warn!("Empty or very short API response: '{}'", body);
+            return Err(TradingError::MissingData(format!("Empty response from API")));
+        }
+        
+        debug!("Candle API response: {}", body);
+        
         let candle_response: CandleResponse = serde_json::from_str(&body)
-            .map_err(|e| TradingError::DeserializationError(e))?;
+            .map_err(|e| {
+                warn!("Failed to parse candle response. Body: {}", body);
+                TradingError::DeserializationError(e)
+            })?;
         
         if !candle_response.status {
             return Err(TradingError::MissingData(format!(
@@ -457,19 +496,45 @@ impl AngelOneClient {
             .iter()
             .filter_map(|candle| {
                 if candle.len() >= 6 {
-                    // Parse timestamp (format: "YYYY-MM-DD HH:MM:SS+0530")
-                    let ts_str = candle[0].replace("+0530", "").trim().to_string();
-                    let naive_dt = NaiveDateTime::parse_from_str(&ts_str, "%Y-%m-%d %H:%M:%S").ok()?;
-                    let timestamp = DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc);
+                    // Parse timestamp (format: "YYYY-MM-DDTHH:MM:SS+05:30")
+                    let ts_str = match candle.get(0)? {
+                        CandleValue::String(s) => s.as_str(),
+                        _ => return None,
+                    };
+                    let timestamp = DateTime::parse_from_rfc3339(ts_str).ok()?.with_timezone(&Utc);
+                    
+                    // Helper to extract f64 from CandleValue
+                    let to_f64 = |val: &CandleValue| -> Option<f64> {
+                        match val {
+                            CandleValue::Number(n) => Some(*n),
+                            CandleValue::Integer(i) => Some(*i as f64),
+                            CandleValue::String(s) => s.parse().ok(),
+                        }
+                    };
+                    
+                    // Helper to extract i64 from CandleValue
+                    let to_i64 = |val: &CandleValue| -> Option<i64> {
+                        match val {
+                            CandleValue::Integer(i) => Some(*i),
+                            CandleValue::Number(n) => Some(*n as i64),
+                            CandleValue::String(s) => s.parse().ok(),
+                        }
+                    };
+                    
+                    let open = to_f64(candle.get(1)?)?;
+                    let high = to_f64(candle.get(2)?)?;
+                    let low = to_f64(candle.get(3)?)?;
+                    let close = to_f64(candle.get(4)?)?;
+                    let volume = to_i64(candle.get(5)?)?;
                     
                     Some(Bar {
                         timestamp,
                         timestamp_ms: timestamp.timestamp_millis(),
-                        open: candle[1].parse().ok()?,
-                        high: candle[2].parse().ok()?,
-                        low: candle[3].parse().ok()?,
-                        close: candle[4].parse().ok()?,
-                        volume: candle[5].parse().ok()?,
+                        open,
+                        high,
+                        low,
+                        close,
+                        volume,
                         bar_complete: true,
                     })
                 } else {
