@@ -15,6 +15,7 @@ use super::TradingApp;
 impl TradingApp {
     /// Runs the configured trading loop until Ctrl+C or an unrecoverable error.
     pub async fn run(mut self) -> Result<()> {
+        let _streams = self.broker.start_streams(!self.config.enable_paper_trading);
         let requested = Arc::clone(&self.shutdown_requested);
         let mut shutdown = tokio::spawn(async move {
             tokio::signal::ctrl_c().await?;
@@ -53,6 +54,7 @@ impl TradingApp {
                     return self.finish_shutdown().await;
                 }
                 _ = tokio::time::sleep(delay) => {}
+                _ = self.broker.wait_for_order_update(), if !self.config.enable_paper_trading && (!self.state.pending.is_empty() || !self.state.positions.is_empty()) => {}
             }
         }
     }

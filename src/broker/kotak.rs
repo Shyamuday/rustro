@@ -1,3 +1,6 @@
+#[path = "kotak_stream/mod.rs"]
+mod stream;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -87,6 +90,8 @@ struct LoginData {
     token: String,
     sid: String,
     base_url: Option<String>,
+    feed_url: Option<String>,
+    rt_url: Option<String>,
     status: Option<String>,
     k_type: Option<String>,
 }
@@ -96,6 +101,8 @@ struct Session {
     auth: String,
     sid: String,
     base: Url,
+    feed_url: Option<String>,
+    order_feed_url: Option<String>,
     day: NaiveDate,
 }
 
@@ -133,6 +140,7 @@ pub struct KotakClient {
     market_limit: RateLimiter,
     history_limit: RateLimiter,
     order_limit: RateLimiter,
+    streams: stream::Streams,
 }
 
 impl KotakClient {
@@ -147,6 +155,7 @@ impl KotakClient {
             market_limit: RateLimiter::new(config.rate_limit_market_data.min(25)),
             history_limit: RateLimiter::new(config.rate_limit_historical.min(25)),
             order_limit: RateLimiter::new(config.rate_limit_orders),
+            streams: stream::Streams::default(),
         })
     }
 
@@ -160,6 +169,50 @@ impl KotakClient {
 
     pub async fn authenticate(&self) -> Result<()> {
         self.session().await.map(|_| ())
+    }
+
+    pub(crate) fn start_streams(self: &std::sync::Arc<Self>, live: bool) -> stream::StreamTasks {
+        stream::start(self, live)
+    }
+
+    /// Checks both WebSocket handshakes and waits for an update on the supplied instrument.
+    /// This operation only reads account and market data.
+    pub async fn check_websockets(
+        self: &std::sync::Arc<Self>,
+        exchange: &str,
+        key: &str,
+    ) -> Result<Quote> {
+        let exchange = segment(exchange)?;
+        let streams = self.start_streams(true);
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let quote = self.streams.market.quote(exchange, key, 300).await;
+                if let Some(quote) = quote.filter(|_| self.streams.orders.connected()) {
+                    return quote;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| TradingError::WebSocketError(
+            "Kotak stream check timed out waiting for an order-feed acknowledgement and a fresh market quote".into()
+        ));
+        streams.stop().await;
+        self.streams.clear().await;
+        result
+    }
+
+    pub(crate) async fn wait_for_order_update(&self) {
+        self.streams.orders.changed.notified().await;
+    }
+
+    async fn stream_session_current(&self, session: &Session) -> bool {
+        let cache = self.session.lock().await;
+        let day = Utc::now().with_timezone(&Kolkata).date_naive();
+        cache
+            .session
+            .as_ref()
+            .is_some_and(|current| current.day == day && current.sid == session.sid)
     }
 
     async fn session(&self) -> Result<Session> {
@@ -223,6 +276,8 @@ impl KotakClient {
             auth: trade.token,
             sid: trade.sid,
             base,
+            feed_url: trade.feed_url,
+            order_feed_url: trade.rt_url,
             day,
         })
     }
@@ -385,6 +440,14 @@ impl KotakClient {
         key: &str,
         max_age_seconds: u64,
     ) -> Result<Quote> {
+        if let Some(quote) = self
+            .streams
+            .market
+            .quote(segment(exchange)?, key, max_age_seconds)
+            .await
+        {
+            return Ok(quote);
+        }
         self.quote(exchange, key, Some(max_age_seconds)).await
     }
 
@@ -547,6 +610,9 @@ impl KotakClient {
 
     pub async fn find_order(&self, id: Option<&str>, tag: &str) -> Result<Option<BrokerOrder>> {
         if let Some(id) = id {
+            if let Some(order) = self.streams.orders.completed(id).await {
+                return Ok(Some(order));
+            }
             match self
                 .order_request(&["quick", "user", "orders", id], None)
                 .await
@@ -707,6 +773,10 @@ fn parse_order(value: &Value, id: Option<&str>, tag: &str) -> Result<Option<Brok
             "Multiple Kotak orders match the same order intent".into(),
         ));
     }
+    parse_order_row(row).map(Some)
+}
+
+fn parse_order_row(row: &Value) -> Result<BrokerOrder> {
     let id = row["nOrdNo"].as_str().filter(|id| !id.is_empty());
     let quantity =
         number(&row["fldQty"]).filter(|n| *n >= 0.0 && *n <= i32::MAX as f64 && n.fract() == 0.0);
@@ -726,12 +796,12 @@ fn parse_order(value: &Value, id: Option<&str>, tag: &str) -> Result<Option<Brok
             "Incomplete Kotak execution details".into(),
         ));
     }
-    Ok(Some(BrokerOrder {
+    Ok(BrokerOrder {
         id: id.to_owned(),
         quantity: quantity as i32,
         average_price,
         terminal,
-    }))
+    })
 }
 
 fn parse_candles(value: &Value, interval: &str, now: DateTime<Utc>) -> Result<Vec<Bar>> {
@@ -961,6 +1031,7 @@ mod tests {
             market_limit: RateLimiter::new(1),
             history_limit: RateLimiter::new(1),
             order_limit: RateLimiter::new(1),
+            streams: stream::Streams::default(),
         };
         let day = NaiveDate::from_ymd_opt(2026, 8, 20).unwrap();
         let generated = totp(&client.credentials.secret, 59);
