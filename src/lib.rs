@@ -1,4 +1,5 @@
 pub mod app;
+pub mod backtest;
 pub mod types;
 pub mod error;
 pub mod events;

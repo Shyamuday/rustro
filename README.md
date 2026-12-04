@@ -49,6 +49,45 @@ The built-in 2026 NSE calendar covers regular sessions. For a later year, update
 cargo test --locked --all-targets
 ~~~
 
+## Top movers backtest
+
+The offline backtester compares 504 scenarios across Nifty 50, Nifty 100, and Nifty 500 at six IST signal times (09:15, 09:30, 09:45, 10:00, 10:15, and 10:30). The four fixed strategies buy gainers, buy losers, short gainers, or short losers. Twenty-four Nifty-bias policies independently choose any of those four actions or skip on bullish and bearish signals. They skip flat signals. The policy that skips in both directions is excluded.
+
+Stocks and Nifty 50 are measured against their own previous trading session close at the open of the signal minute. The selected strategy opens up to five positions at the next minute's open and exits at the 15:00 IST open. A bullish Nifty signal means its opening print was above the previous close at that time. An absent Nifty print or previous close leaves bias scenarios unevaluated. Fixed strategies can run without the index data.
+
+Each pick receives 20% of the basket, with unused slots held in cash. The default modeled cost is 10 basis points on each side. Short results use unlevered notional exposure and do not model borrow fees, margin calls, short-sale restrictions, or liquidity. The fill model assumes execution at the bar open. A modeled basket loss at or beyond total equity sets compounded equity to zero.
+
+~~~powershell
+cargo run --locked --bin backtest -- lists data/backtest/lists
+cargo run --locked --bin backtest -- download data/backtest/lists FROM_DATE TO_DATE data/backtest/prices.csv
+cargo run --locked --bin backtest -- run data/backtest/lists data/backtest/prices.csv data/backtest/report
+~~~
+
+List all valid combinations and run either the full matrix or a filtered subset.
+
+~~~powershell
+cargo run --locked --bin backtest -- scenarios
+cargo run --locked --bin backtest -- run data/backtest/lists data/backtest/prices.csv data/backtest/nifty50-0930 --index nifty50 --time 09:30 --strategy bias-up-buy-gainers-down-sell-losers
+~~~
+
+Omit filters to run everything, or use only one or two filters to compare a subset. Each run writes its reports into the output directory supplied on the command line.
+
+Use YYYY-MM-DD for both dates. The download command uses the existing Kotak credentials and requests one-minute cash and Nifty 50 index candles along with previous session closes. You can supply another source using the CSV header below. The run command requires no broker login. Its optional trailing arguments are cost per side in basis points and minimum percentage of the index with data at signal time. Coverage defaults to 100%. The daily report records coverage and reasons for skipped sessions. If a selected stock lacks an entry or exit price, the basket is unavailable and the original selection is kept.
+
+~~~csv
+date,symbol,time,open,previous_close
+2026-11-02,RELIANCE,09:15:00,1410.00,1400.00
+2026-11-02,NIFTY50,09:15:00,24050.00,23900.00
+~~~
+
+These rows illustrate the file format. If the broker has no index history, include benchmark rows with symbol NIFTY50 from your historical price export. Use consistently adjusted prices across corporate actions. Supply signal-minute, entry-minute, and 15:00 observations. Dates with zero rows cannot be identified from an imported price file, so compare the daily report's input-session count with the trading calendar.
+
+The lists command saves current official constituent snapshots. Using those lists for earlier dates introduces survivorship bias. For historical membership, supply files such as lists/nifty50/2026-04-01.csv with a Symbol column and optional Series column. The filename is the effective date. Rustro uses the latest snapshot on or before each test date and skips dates before the first snapshot. For renamed, suspended, or delisted listings missing from the current Kotak master, supply a historical price export.
+
+- summary.csv compares returns, drawdowns, win rates, and coverage for every scenario.
+- daily.csv shows basket results and skipped sessions for each scenario.
+- trades.csv shows the selected stocks, prices, weights, and per-trade returns.
+
 ## References
 
 - [Kotak Neo authentication](https://github.com/Kotak-Neo/Kotak-Neo/blob/main/docs/authentication.md)
