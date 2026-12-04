@@ -6,18 +6,10 @@ use tokio::sync::RwLock;
 use tokio::fs;
 use chrono::{DateTime, NaiveDate, Utc};
 use tracing::{info, warn};
-use serde::{Deserialize, Serialize};
 
 use crate::broker::KotakClient;
 use crate::error::{Result, TradingError};
 use crate::types::{Instrument, OptionType};
-
-/// Cache metadata for tracking freshness
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CacheMetadata {
-    last_updated: DateTime<Utc>,
-    instrument_count: usize,
-}
 
 /// Instrument cache for fast lookups
 pub struct InstrumentCache {

@@ -501,7 +501,7 @@ mod tests {
         let instruments = create_test_instruments();
         let extractor = TokenExtractor::new(instruments);
         
-        let (token, symbol) = extractor.find_spot_token("NIFTY");
+        let (token, _symbol) = extractor.find_spot_token("NIFTY");
         assert!(token.is_some());
         assert_eq!(token.unwrap(), "99926000");
     }

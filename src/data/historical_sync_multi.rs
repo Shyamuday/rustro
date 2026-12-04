@@ -129,7 +129,6 @@ pub struct MultiAssetHistoricalSync {
     broker: Arc<KotakClient>,
     instrument_cache: Arc<InstrumentCache>,
     bar_stores: HashMap<String, Arc<ConcurrentBarStore>>,
-    config: Arc<Config>,
     data_dir: String,
     filter_config: FilterConfig,
 }
@@ -144,9 +143,12 @@ impl MultiAssetHistoricalSync {
             broker,
             instrument_cache,
             bar_stores: HashMap::new(),
-            config,
             data_dir: "data/bars".to_string(),
-            filter_config: FilterConfig::default(),
+            filter_config: FilterConfig {
+                strike_range: config.initial_strike_range,
+                max_strikes_per_side: config.strike_subscription_count,
+                ..FilterConfig::default()
+            },
         }
     }
 
@@ -172,7 +174,7 @@ impl MultiAssetHistoricalSync {
               self.filter_config.include_options);
 
         // Create data directory
-        tokio::fs::create_dir_all(&self.data_dir).await.ok();
+        tokio::fs::create_dir_all(&self.data_dir).await?;
 
         let mut asset_reports = Vec::new();
         let assets = UnderlyingAsset::all();
@@ -244,7 +246,7 @@ impl MultiAssetHistoricalSync {
         };
 
         // Save comprehensive report
-        self.save_multi_asset_report(&report).await.ok();
+        self.save_multi_asset_report(&report).await?;
 
         info!("✅ MULTI-ASSET sync complete!");
         info!("   Duration: {}s", duration);
@@ -370,7 +372,7 @@ impl MultiAssetHistoricalSync {
         // Store if we have a registered store
         if let Some(store) = self.bar_stores.get(symbol) {
             for bar in daily_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 
@@ -381,7 +383,7 @@ impl MultiAssetHistoricalSync {
         
         if let Some(store) = self.bar_stores.get(&format!("{}_hourly", symbol)) {
             for bar in hourly_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 
@@ -633,13 +635,13 @@ impl MultiAssetHistoricalSync {
         // Store if we have a registered store for this symbol
         if let Some(store) = self.bar_stores.get(symbol) {
             for bar in daily_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 
         if let Some(store) = self.bar_stores.get(&format!("{}_hourly", symbol)) {
             for bar in hourly_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 
@@ -669,13 +671,13 @@ impl MultiAssetHistoricalSync {
         // Store if we have a registered store for this option
         if let Some(store) = self.bar_stores.get(&instrument.symbol) {
             for bar in daily_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 
         if let Some(store) = self.bar_stores.get(&format!("{}_hourly", instrument.symbol)) {
             for bar in hourly_bars {
-                store.append(bar).await.ok();
+                store.append(bar).await?;
             }
         }
 

@@ -107,10 +107,29 @@ pub struct BrokerOrder {
     pub terminal: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Quote {
+    pub price: f64,
+    pub bid: Option<BookLevel>,
+    pub ask: Option<BookLevel>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BookLevel {
+    pub price: f64,
+    pub quantity: i32,
+}
+
+#[derive(Default)]
+struct SessionCache {
+    session: Option<Session>,
+    retry_after: Option<tokio::time::Instant>,
+}
+
 pub struct KotakClient {
     credentials: Credentials,
     http: Client,
-    session: Mutex<Option<Session>>,
+    session: Mutex<SessionCache>,
     market_limit: RateLimiter,
     history_limit: RateLimiter,
     order_limit: RateLimiter,
@@ -124,7 +143,7 @@ impl KotakClient {
                 .timeout(Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            session: Mutex::new(None),
+            session: Mutex::new(SessionCache::default()),
             market_limit: RateLimiter::new(config.rate_limit_market_data.min(25)),
             history_limit: RateLimiter::new(config.rate_limit_historical.min(25)),
             order_limit: RateLimiter::new(config.rate_limit_orders),
@@ -146,18 +165,34 @@ impl KotakClient {
     async fn session(&self) -> Result<Session> {
         let mut cache = self.session.lock().await;
         let day = Utc::now().with_timezone(&Kolkata).date_naive();
-        if let Some(session) = cache.as_ref().filter(|session| session.day == day) {
+        if let Some(session) = cache.session.as_ref().filter(|session| session.day == day) {
             return Ok(session.clone());
         }
 
+        if cache
+            .retry_after
+            .is_some_and(|until| until > tokio::time::Instant::now())
+        {
+            return Err(TradingError::AuthenticationFailed(
+                "Kotak login cooling down after a failed attempt".into(),
+            ));
+        }
         let remaining = 30 - Utc::now().timestamp().rem_euclid(30);
         if remaining <= 3 {
             tokio::time::sleep(Duration::from_secs(remaining as u64)).await;
         }
         let code = totp(&self.credentials.secret, Utc::now().timestamp());
-        let session = self.direct_login(LOGIN_URL, &code, day).await?;
-        *cache = Some(session.clone());
-        Ok(session)
+        match self.direct_login(LOGIN_URL, &code, day).await {
+            Ok(session) => {
+                cache.retry_after = None;
+                cache.session = Some(session.clone());
+                Ok(session)
+            }
+            Err(error) => {
+                cache.retry_after = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+                Err(error)
+            }
+        }
     }
 
     async fn direct_login(&self, login_url: &str, code: &str, day: NaiveDate) -> Result<Session> {
@@ -238,10 +273,11 @@ impl KotakClient {
     async fn invalidate(&self, session: &Session) {
         let mut cache = self.session.lock().await;
         if cache
+            .session
             .as_ref()
             .is_some_and(|cached| cached.sid == session.sid)
         {
-            *cache = None;
+            cache.session = None;
         }
     }
 
@@ -327,7 +363,9 @@ impl KotakClient {
     }
 
     pub async fn get_ltp(&self, exchange: &str, key: &str) -> Result<f64> {
-        self.quote(exchange, key, None).await
+        self.quote(exchange, key, None)
+            .await
+            .map(|quote| quote.price)
     }
 
     pub async fn get_fresh_ltp(
@@ -336,10 +374,26 @@ impl KotakClient {
         key: &str,
         max_age_seconds: u64,
     ) -> Result<f64> {
+        self.get_fresh_quote(exchange, key, max_age_seconds)
+            .await
+            .map(|quote| quote.price)
+    }
+
+    pub async fn get_fresh_quote(
+        &self,
+        exchange: &str,
+        key: &str,
+        max_age_seconds: u64,
+    ) -> Result<Quote> {
         self.quote(exchange, key, Some(max_age_seconds)).await
     }
 
-    async fn quote(&self, exchange: &str, key: &str, max_age_seconds: Option<u64>) -> Result<f64> {
+    async fn quote(
+        &self,
+        exchange: &str,
+        key: &str,
+        max_age_seconds: Option<u64>,
+    ) -> Result<Quote> {
         self.market_limit.acquire().await;
         let symbol = format!("{}|{key}", segment(exchange)?);
         let value = self
@@ -374,9 +428,14 @@ impl KotakClient {
                 )));
             }
         }
-        number(&quote["ltp"])
+        let price = number(&quote["ltp"])
             .filter(|price| *price > 0.0)
-            .ok_or_else(|| TradingError::MissingData(format!("No Kotak quote for {symbol}")))
+            .ok_or_else(|| TradingError::MissingData(format!("No Kotak quote for {symbol}")))?;
+        Ok(Quote {
+            price,
+            bid: best_level(&quote["depth"]["buy"]),
+            ask: best_level(&quote["depth"]["sell"]),
+        })
     }
 
     pub async fn download_instrument_master(&self) -> Result<Vec<Instrument>> {
@@ -459,7 +518,7 @@ impl KotakClient {
                     "am": "NO", "dq": "0", "es": segment(&instrument.exch_seg)?,
                     "mp": "0", "pc": "NRML", "pr": format!("{price:.4}"), "pt": "L",
                     "qt": quantity.to_string(), "rt": "IOC", "tp": "0", "ts": instrument.symbol,
-                    "tt": if side == Side::Buy { "B" } else { "S" }, "ig": tag
+                    "tt": if side == Side::Buy { "B" } else { "S" }, "ig": tag, "os": "NEOTRADEAPI"
                 })),
             )
             .await
@@ -487,10 +546,26 @@ impl KotakClient {
     }
 
     pub async fn find_order(&self, id: Option<&str>, tag: &str) -> Result<Option<BrokerOrder>> {
+        if let Some(id) = id {
+            match self
+                .order_request(&["quick", "user", "orders", id], None)
+                .await
+            {
+                Ok(response) => {
+                    if number(&response["stCode"]) != Some(5203.0) {
+                        if let Some(order) = parse_order(&response, Some(id), tag)? {
+                            return Ok(Some(order));
+                        }
+                    }
+                }
+                Err(TradingError::BrokerApiError { code, .. }) if code == "404" => {}
+                Err(error) => return Err(error),
+            }
+        }
         let response = self
             .order_request(&["quick", "user", "orders"], None)
             .await?;
-        if response["stCode"].as_i64() == Some(5203) {
+        if number(&response["stCode"]) == Some(5203.0) {
             return Ok(None);
         }
         parse_order(&response, id, tag)
@@ -563,6 +638,17 @@ fn number(value: &Value) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
+fn best_level(value: &Value) -> Option<BookLevel> {
+    let row = value.as_array()?.first()?;
+    let price = number(&row["price"]).filter(|value| *value > 0.0)?;
+    let quantity = number(&row["quantity"])
+        .filter(|value| *value > 0.0 && *value <= f64::from(i32::MAX) && value.fract() == 0.0)?;
+    Some(BookLevel {
+        price,
+        quantity: quantity as i32,
+    })
+}
+
 fn broker_ok(value: &Value) -> bool {
     matches!(value["stat"].as_str(), Some("Ok"))
 }
@@ -600,10 +686,15 @@ fn parse_position(value: &Value, segment: &str, symbol: &str) -> Result<i64> {
 }
 
 fn parse_order(value: &Value, id: Option<&str>, tag: &str) -> Result<Option<BrokerOrder>> {
-    let rows = value["data"]
-        .as_array()
-        .filter(|_| broker_ok(value))
-        .ok_or_else(|| TradingError::MissingData("Kotak order report unavailable".into()))?;
+    let data = &value["data"];
+    let rows = if broker_ok(value) {
+        data.as_array()
+            .map(Vec::as_slice)
+            .or_else(|| data.is_object().then(|| std::slice::from_ref(data)))
+    } else {
+        None
+    }
+    .ok_or_else(|| TradingError::MissingData("Kotak order report unavailable".into()))?;
     let mut matches = rows.iter().filter(|row| match id {
         Some(id) => row["nOrdNo"].as_str() == Some(id),
         None => row["GuiOrdId"].as_str() == Some(tag),
@@ -866,7 +957,7 @@ mod tests {
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap(),
-            session: Mutex::new(None),
+            session: Mutex::new(SessionCache::default()),
             market_limit: RateLimiter::new(1),
             history_limit: RateLimiter::new(1),
             order_limit: RateLimiter::new(1),
@@ -919,6 +1010,18 @@ mod tests {
         assert!(parse_order(&response, Some("456"), "test")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn order_lookup_accepts_a_single_documented_order_record() {
+        let response = json!({"stat":"Ok","data":{
+            "nOrdNo":"123","fldQty":"25","avgPrc":"112.05","ordSt":"complete"
+        }});
+        let fill = parse_order(&response, Some("123"), "test")
+            .unwrap()
+            .unwrap();
+        assert!(fill.terminal);
+        assert_eq!(fill.quantity, 25);
     }
 
     #[test]

@@ -8,7 +8,6 @@ use tracing::{error, info, warn};
 use crate::broker::{KotakClient, InstrumentCache};
 use crate::data::ConcurrentBarStore;
 use crate::error::Result;
-use crate::types::Instrument;
 use crate::Config;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,27 +31,23 @@ pub struct DataQualityMetrics {
 
 pub struct HistoricalDataSync {
     broker: Arc<KotakClient>,
-    instrument_cache: Arc<InstrumentCache>,
     daily_store: Arc<ConcurrentBarStore>,
     hourly_store: Arc<ConcurrentBarStore>,
-    config: Arc<Config>,
     data_dir: String,
 }
 
 impl HistoricalDataSync {
     pub fn new(
         broker: Arc<KotakClient>,
-        instrument_cache: Arc<InstrumentCache>,
+        _instrument_cache: Arc<InstrumentCache>,
         daily_store: Arc<ConcurrentBarStore>,
         hourly_store: Arc<ConcurrentBarStore>,
-        config: Arc<Config>,
+        _config: Arc<Config>,
     ) -> Self {
         Self {
             broker,
-            instrument_cache,
             daily_store,
             hourly_store,
-            config,
             data_dir: "data/bars".to_string(),
         }
     }
@@ -75,12 +70,12 @@ impl HistoricalDataSync {
         };
 
         // Create data directory
-        tokio::fs::create_dir_all(&self.data_dir).await.ok();
+        tokio::fs::create_dir_all(&self.data_dir).await?;
 
         // Sync underlying only - this is what we need for hourly analysis
         // Options will be selected dynamically based on daily bias (CE/PE) and ATM strike
         info!("📥 Downloading underlying {} data...", underlying);
-        match self.sync_underlying_data(underlying_token, underlying).await {
+        match self.sync_underlying_data(underlying_token).await {
             Ok((daily, hourly)) => {
                 report.underlying_bars_downloaded = daily + hourly;
                 report.daily_bars_downloaded += daily;
@@ -98,7 +93,7 @@ impl HistoricalDataSync {
         info!("   Options will be selected dynamically based on daily bias (CE/PE)");
 
         // Save report
-        self.save_sync_report(&report).await.ok();
+        self.save_sync_report(&report).await?;
 
         info!("✅ Historical sync finished:");
         info!("   Underlying bars: {} (daily + hourly)", report.underlying_bars_downloaded);
@@ -112,7 +107,7 @@ impl HistoricalDataSync {
     }
 
     /// Sync underlying index data (NIFTY)
-    async fn sync_underlying_data(&self, token: &str, symbol: &str) -> Result<(usize, usize)> {
+    async fn sync_underlying_data(&self, token: &str) -> Result<(usize, usize)> {
         let to_date = Utc::now();
         
         // Download daily bars (last 365 days)
@@ -121,7 +116,7 @@ impl HistoricalDataSync {
         let daily_count = daily_bars.len();
         
         for bar in daily_bars {
-            self.daily_store.append(bar).await.ok();
+            self.daily_store.append(bar).await?;
         }
 
         // Download hourly bars (last 30 days)
@@ -130,149 +125,8 @@ impl HistoricalDataSync {
         let hourly_count = hourly_bars.len();
         
         for bar in hourly_bars {
-            self.hourly_store.append(bar).await.ok();
+            self.hourly_store.append(bar).await?;
         }
-
-        Ok((daily_count, hourly_count))
-    }
-
-    /// Identify relevant option strikes to download data for
-    async fn identify_relevant_strikes(&self, underlying: &str) -> Result<Vec<Instrument>> {
-        info!("🔍 Identifying strikes for {}...", underlying);
-        
-        // Get current underlying price (estimate from last close or use config default)
-        let current_price = self.estimate_current_price(underlying).await;
-        info!("   Estimated current price: {:.2}", current_price);
-
-        // Calculate ATM strike
-        let strike_increment = self.config.strike_increment;
-        let atm_strike = ((current_price / strike_increment as f64).round() * strike_increment as f64) as i32;
-        info!("   ATM strike: {}", atm_strike);
-
-        // Calculate strike range
-        let range = self.config.initial_strike_range;
-        let min_strike = atm_strike - range;
-        let max_strike = atm_strike + range;
-        info!("   Strike range: {} to {} (±{})", min_strike, max_strike, range);
-
-        // Get all instruments from cache
-        let instruments = self.instrument_cache.get_all_instruments().await;
-        
-        info!("   Total instruments in cache: {}", instruments.len());
-        
-        // Debug: Check what NIFTY instruments exist
-        let nifty_count = instruments.iter().filter(|i| i.name == underlying).count();
-        info!("   Total {} instruments: {}", underlying, nifty_count);
-        
-        let nifty_nfo = instruments.iter().filter(|i| i.name == underlying && i.exch_seg == "NFO").count();
-        info!("   {} in NFO: {}", underlying, nifty_nfo);
-        
-        let nifty_options = instruments.iter()
-            .filter(|i| i.name == underlying && i.exch_seg == "NFO" 
-                    && (i.symbol.ends_with("CE") || i.symbol.ends_with("PE")))
-            .count();
-        info!("   {} options (CE/PE): {}", underlying, nifty_options);
-        
-        // Show a few examples
-        let examples: Vec<&Instrument> = instruments.iter()
-            .filter(|i| i.name == underlying && i.exch_seg == "NFO")
-            .take(3)
-            .collect();
-        
-        if !examples.is_empty() {
-            info!("   Example {} instruments:", underlying);
-            for inst in examples {
-                info!("     - {} | strike: {} | type: {} | exch: {}", 
-                      inst.symbol, inst.strike, inst.instrument_type, inst.exch_seg);
-            }
-        }
-        
-        // Filter relevant strikes
-        let mut relevant_strikes: Vec<Instrument> = instruments
-            .into_iter()
-            .filter(|inst| {
-                // Must be the right underlying
-                inst.name == underlying
-                // Must be in NFO (F&O segment)
-                && inst.exch_seg == "NFO"
-                // Must be an option
-                && (inst.symbol.ends_with("CE") || inst.symbol.ends_with("PE"))
-                // Must be within strike range
-                && inst.strike as i32 >= min_strike
-                && inst.strike as i32 <= max_strike
-            })
-            .collect();
-
-        // Sort by strike and option type
-        relevant_strikes.sort_by(|a, b| {
-            a.strike.partial_cmp(&b.strike)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.symbol.cmp(&b.symbol))
-        });
-
-        // Limit to configured count (to avoid downloading too much)
-        let max_count = self.config.strike_subscription_count * 2; // CE + PE
-        if relevant_strikes.len() > max_count {
-            info!("   Limiting to {} strikes (configured max)", max_count);
-            relevant_strikes.truncate(max_count);
-        }
-
-        info!("✅ Selected {} strikes for historical sync", relevant_strikes.len());
-        
-        // Log some examples
-        if !relevant_strikes.is_empty() {
-            info!("   Examples:");
-            for inst in relevant_strikes.iter().take(5) {
-                info!("     - {} (strike: {}, token: {})", inst.symbol, inst.strike, inst.token);
-            }
-            if relevant_strikes.len() > 5 {
-                info!("     ... and {} more", relevant_strikes.len() - 5);
-            }
-        }
-
-        Ok(relevant_strikes)
-    }
-
-    /// Estimate current price from recent bars or use default
-    async fn estimate_current_price(&self, underlying: &str) -> f64 {
-        // Try to get last bar from daily store
-        if let Some(last_bar) = self.daily_store.get_last().await {
-            return last_bar.close;
-        }
-
-        // Fallback to reasonable defaults
-        match underlying {
-            "NIFTY" => 23500.0,
-            "BANKNIFTY" => 49000.0,
-            "FINNIFTY" => 22000.0,
-            _ => 20000.0,
-        }
-    }
-
-    /// Sync option strike data
-    async fn sync_option_data(&self, instrument: &Instrument) -> Result<(usize, usize)> {
-        let to_date = Utc::now();
-        
-        // For options, we typically need less history (they expire weekly/monthly)
-        // Download last 30 days of daily data
-        let from_daily = to_date - Duration::days(30);
-        let daily_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_DAY", from_daily, to_date).await {
-            Ok(bars) => bars,
-            Err(_) => Vec::new(), // Option might not have existed 30 days ago
-        };
-        let daily_count = daily_bars.len();
-
-        // Download last 7 days of hourly data (options are short-term)
-        let from_hourly = to_date - Duration::days(7);
-        let hourly_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_HOUR", from_hourly, to_date).await {
-            Ok(bars) => bars,
-            Err(_) => Vec::new(),
-        };
-        let hourly_count = hourly_bars.len();
-
-        // Note: We're not storing option bars in the main stores
-        // In a complete implementation, you'd want separate stores per option
-        // or a more sophisticated storage system
 
         Ok((daily_count, hourly_count))
     }

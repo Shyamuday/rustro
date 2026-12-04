@@ -4,8 +4,6 @@ market_calendar_year = 2026
 extra_market_holidays = []
 execution_slippage_pct = 0.005
 log_level = "info"
-log_rotation = "daily"
-log_retention_days = 30
 audit_trail_enabled = true
 entry_window_start = "10:00:00"
 entry_window_end = "15:00:00"
@@ -13,7 +11,6 @@ eod_exit_time = "15:20:00"
 market_close_time = "15:30:00"
 bar_ready_grace_sec = 120
 data_gap_threshold_sec = 300
-data_gap_check_interval_sec = 60
 recovery_timeout_sec = 120
 option_stop_loss_pct = 0.20
 trail_activate_pnl_pct = 0.02
@@ -25,26 +22,13 @@ vix_threshold = 25.0
 vix_spike_threshold = 30.0
 vix_resume_threshold = 22.0
 base_position_size_pct = 10.0
-order_retry_steps_pct = [0.25, 0.50, 0.75, 1.00]
-order_max_retries = 4
-order_retry_backoffs_sec = [0, 2, 4, 8]
-retry_cap_sec = 30
-token_expiry_warning_min = 30
-token_grace_to_flatten_sec = 180
-token_check_interval_sec = 300
 rate_limit_orders = 10
-rate_limit_market_data = 100
+rate_limit_market_data = 25
 rate_limit_historical = 5
-ws_ping_interval_sec = 10
-ws_pong_timeout_sec = 5
-ws_reconnect_backoff_sec = [1, 2, 4, 8, 16]
-ws_max_reconnects_per_minute = 5
 strike_increment = 50
 initial_strike_range = 200
 strike_subscription_count = 9
-strategy_invalidate_on_recompute = false
 use_trailing_stop = true
-use_underlying_soft_check = false
 tick_size = 0.05
 price_band_pct = 0.10
 daily_adx_period = 14
@@ -55,8 +39,7 @@ rsi_period = 14
 rsi_oversold = 30.0
 rsi_overbought = 70.0
 ema_period = 20
-# Trading symbols to monitor (loaded from hourly_data_tokens.json)
-# Leave empty to use all stocks from the JSON file
+# NSE symbols in the Kotak instrument master. Leave empty to scan all eligible symbols.
 trading_symbols = []  # e.g., ["RELIANCE", "TCS", "INFY"] or [] for all
 
 

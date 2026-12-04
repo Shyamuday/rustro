@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Asia::Kolkata;
 use serde::{Deserialize, Serialize};
 
 use crate::broker::BrokerOrder;
@@ -76,9 +77,37 @@ pub struct TradingState {
     pub pending: BTreeMap<String, PendingOrder>,
     pub last_entry: BTreeMap<String, DateTime<Utc>>,
     pub trades: Vec<ClosedTrade>,
+    #[serde(default)]
+    pub risk_halt_day: Option<NaiveDate>,
 }
 
 impl TradingState {
+    pub fn daily_results(&self, day: NaiveDate) -> (f64, usize) {
+        let mut totals = BTreeMap::new();
+        let mut closures = Vec::new();
+        let mut pnl = 0.0;
+        for trade in &self.trades {
+            let total = totals.entry(&trade.position_id).or_insert(0.0);
+            *total += trade.pnl;
+            if trade.time.with_timezone(&Kolkata).date_naive() == day {
+                pnl += trade.pnl;
+            }
+        }
+        let mut finished = std::collections::BTreeSet::new();
+        for trade in self.trades.iter().rev() {
+            if trade.time.with_timezone(&Kolkata).date_naive() != day {
+                continue;
+            }
+            if !self.positions.contains_key(&trade.position_id)
+                && finished.insert(&trade.position_id)
+            {
+                closures.push(totals[&trade.position_id]);
+            }
+        }
+        let losses = closures.into_iter().take_while(|pnl| *pnl < 0.0).count();
+        (pnl, losses)
+    }
+
     pub fn settle(
         &mut self,
         tag: &str,
@@ -145,6 +174,8 @@ impl TradingState {
                         time: now,
                     });
                     open.position.quantity -= fill.quantity;
+                    open.position.pnl = (open.position.current_price - open.position.entry_price)
+                        * f64::from(open.position.quantity);
                     if open.position.quantity == 0 {
                         self.positions.remove(position_id);
                     }

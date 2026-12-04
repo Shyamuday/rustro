@@ -37,7 +37,6 @@ pub fn is_market_open(now: DateTime<Utc>) -> bool {
 pub fn next_market_open(now: DateTime<Utc>) -> DateTime<Utc> {
     let now_ist = now.with_timezone(&Kolkata);
     
-    let market_open_time = NaiveTime::from_hms_opt(9, 15, 0).unwrap();
     let today_open = Kolkata.with_ymd_and_hms(
         now_ist.year(),
         now_ist.month(),

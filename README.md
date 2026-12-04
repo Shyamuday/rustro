@@ -1,6 +1,6 @@
 # Rustro
 
-Rustro is a Rust/Tokio NSE options bot using Kotak Neo REST for instruments, historical candles, quotes, and order reports. It defaults to paper execution. Both modes use Kotak market data.
+Rustro is a Rust/Tokio NSE options bot using Kotak Neo REST for instruments, historical candles, quotes, and order reports. It defaults to paper execution. Both modes use Kotak market data. Paper IOC orders use the recorded top bid or ask and available lot quantity. An empty book or a price outside the limit produces no fill.
 
 ## Direct Kotak login
 
@@ -29,7 +29,7 @@ The first command checks direct login, the instrument master, a quote, and daily
 
 Rustro polls Kotak for the latest completed 60-minute candle and compares its directional indicators with the previous candle. It checks the crossover against completed daily candles, then picks the nearest listed expiry and strike in the direction of the crossover. Position size uses the option premium, contract lot size, configured capital, and risk limits.
 
-Position monitoring continues when entry signals are unavailable. Kotak receives immediate-or-cancel limit orders in live mode. Rustro records each intent before submitting, checks the broker order report, and applies the confirmed terminal fill quantity and average price. Before a live exit, Rustro checks that the Kotak position quantity matches the journal. A partial exit leaves the rest open. Stop-loss, daily loss, VIX, end-of-day, and shutdown exits use the same process.
+Position monitoring continues when entry signals are unavailable. Kotak receives immediate-or-cancel limit orders in live mode. Rustro records each intent before submitting, checks the broker order report, and applies the confirmed terminal fill quantity and average price. Before a live order, Rustro checks the Kotak position against the journal. During a stale quote or unresolved exit, Rustro pauses new entries. A daily loss halt persists across restarts for the remainder of the IST trading day. A partial exit leaves the rest open. Stop-loss, daily loss, VIX, end-of-day, and shutdown exits use the same process.
 
 The account-specific journal under data/ holds positions, pending intents, and realized gross P&L. Only one process can write to a journal. Paper and live modes use separate journals. If a submission is uncertain, Rustro looks for its tag in the order report and keeps the intent pending if it cannot establish the outcome. New entries stay paused while any intent is unresolved. If an unresolved order is absent from the next day's report, reconcile directly in Neo before attempting recovery. The journal tracks orders submitted by this process. If external trades change a tracked contract, reconcile the journal with Neo before continuing.
 

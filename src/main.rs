@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tracing::{error, info, warn};
 use rustro::broker::{InstrumentCache, KotakClient};
 use rustro::config::load_config;
 use rustro::events::{Event, EventBus, EventPayload, EventType};
-use rustro::orders::{OrderIntent, OrderManager, OrderValidator};
+use rustro::orders::{OrderIntent, OrderManager, OrderValidator, PaperFill};
 use rustro::risk::manager::position_budget;
 use rustro::strategy::{calculate_adx, BiasDirection, DailyBiasCalculator};
 use rustro::time::is_trading_day;
@@ -76,6 +77,7 @@ struct TradingApp {
     biases: BTreeMap<String, rustro::strategy::DailyBias>,
     next_symbol: usize,
     vix_breaker: bool,
+    shutdown_requested: Arc<AtomicBool>,
 }
 
 impl TradingApp {
@@ -107,6 +109,7 @@ impl TradingApp {
             symbols: Vec::new(),
             next_symbol: 0,
             vix_breaker: false,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
             bias_path: PathBuf::from(format!("data/kotak_{mode}_{account}_bias.json")),
             biases: BTreeMap::new(),
         })
@@ -119,8 +122,12 @@ impl TradingApp {
     }
 
     async fn run(&mut self) -> Result<()> {
-        let shutdown = tokio::signal::ctrl_c();
-        tokio::pin!(shutdown);
+        let requested = Arc::clone(&self.shutdown_requested);
+        let mut shutdown = tokio::spawn(async move {
+            tokio::signal::ctrl_c().await?;
+            requested.store(true, Ordering::Relaxed);
+            Ok::<_, std::io::Error>(())
+        });
         loop {
             let now = Utc::now();
             let ist = now.with_timezone(&Kolkata);
@@ -149,22 +156,42 @@ impl TradingApp {
             };
             tokio::select! {
                 result = &mut shutdown => {
-                    result?;
-                    if is_trading_day(today) && !self.times.holidays.contains(&today) {
-                        let current = Utc::now().with_timezone(&Kolkata).time();
-                        if current >= market_open() && current < self.times.close {
-                            self.reconcile().await?;
-                            self.update_positions(Some("SHUTDOWN")).await?;
-                            self.reconcile().await?;
-                        }
-                    }
-                    if !self.state.positions.is_empty() || !self.state.pending.is_empty() {
-                        return Err(TradingError::RecoveryFailed("Shutdown left open or pending exposure in the journal".into()));
-                    }
-                    return Ok(());
+                    result.map_err(|error| TradingError::InternalError(error.to_string()))??;
+                    return self.finish_shutdown().await;
                 }
                 _ = tokio::time::sleep(delay) => {}
             }
+        }
+    }
+
+    async fn finish_shutdown(&mut self) -> Result<()> {
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(self.config.recovery_timeout_sec);
+        loop {
+            self.reconcile().await?;
+            if self.state.positions.is_empty() && self.state.pending.is_empty() {
+                return Ok(());
+            }
+            let now = Utc::now().with_timezone(&Kolkata);
+            let today = now.date_naive();
+            if !is_trading_day(today)
+                || self.times.holidays.contains(&today)
+                || now.time() < market_open()
+                || now.time() >= self.times.close
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Err(TradingError::RecoveryFailed(
+                    "Shutdown left open or pending exposure in the journal".into(),
+                ));
+            }
+            self.update_positions(Some("SHUTDOWN")).await?;
+            if self.state.positions.is_empty() && self.state.pending.is_empty() {
+                return Ok(());
+            }
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + Duration::from_secs(1)).min(deadline),
+            )
+            .await;
         }
     }
 
@@ -174,9 +201,10 @@ impl TradingApp {
         self.reconcile().await?;
 
         if Utc::now().with_timezone(&Kolkata).time() >= self.times.exit {
-            return self.update_positions(Some("EOD_MANDATORY_EXIT")).await;
+            self.update_positions(Some("EOD_MANDATORY_EXIT")).await?;
+            return Ok(());
         }
-        let (daily_pnl, _) = self.daily_results(day);
+        let (daily_pnl, _) = self.state.daily_results(day);
         let loss_limit = -self.config.capital * self.config.daily_loss_limit_pct / 100.0;
         let vix = self
             .broker
@@ -191,7 +219,7 @@ impl TradingApp {
         }
         let exit_reason = if Utc::now().with_timezone(&Kolkata).time() >= self.times.exit {
             Some("EOD_MANDATORY_EXIT")
-        } else if daily_pnl <= loss_limit {
+        } else if daily_pnl <= loss_limit || self.state.risk_halt_day == Some(day) {
             Some("DAILY_LOSS_LIMIT")
         } else if self.vix_breaker {
             Some("VIX_SPIKE")
@@ -199,12 +227,15 @@ impl TradingApp {
             None
         };
 
-        self.update_positions(exit_reason).await?;
-        if exit_reason.is_some() {
+        if exit_reason == Some("DAILY_LOSS_LIMIT") {
+            self.halt_for_day(day)?;
+        }
+        let positions_healthy = self.update_positions(exit_reason).await?;
+        if exit_reason.is_some() || !positions_healthy {
             return Ok(());
         }
         let vix = vix?;
-        let (realized, consecutive_losses) = self.daily_results(day);
+        let (realized, consecutive_losses) = self.state.daily_results(day);
         let marked: f64 = self
             .state
             .positions
@@ -212,10 +243,12 @@ impl TradingApp {
             .map(|open| open.position.pnl)
             .sum();
         if realized + marked <= loss_limit {
+            self.halt_for_day(day)?;
             self.update_positions(Some("DAILY_LOSS_LIMIT")).await?;
             return Ok(());
         }
-        if vix >= self.config.vix_threshold
+        if self.shutdown_requested.load(Ordering::Relaxed)
+            || vix >= self.config.vix_threshold
             || (self.config.consecutive_loss_limit > 0
                 && consecutive_losses >= self.config.consecutive_loss_limit)
             || self.state.positions.len() >= self.config.max_positions
@@ -267,26 +300,6 @@ impl TradingApp {
             break;
         }
         Ok(())
-    }
-
-    fn daily_results(&self, day: NaiveDate) -> (f64, usize) {
-        let pnl = self
-            .state
-            .trades
-            .iter()
-            .filter(|trade| trade.time.with_timezone(&Kolkata).date_naive() == day)
-            .map(|trade| trade.pnl)
-            .sum();
-        let losses = self
-            .state
-            .trades
-            .iter()
-            .rev()
-            .take_while(|trade| {
-                trade.time.with_timezone(&Kolkata).date_naive() == day && trade.pnl < 0.0
-            })
-            .count();
-        (pnl, losses)
     }
 
     async fn scan_symbol(
@@ -390,7 +403,7 @@ impl TradingApp {
         }
         let quote = self
             .broker
-            .get_fresh_ltp(
+            .get_fresh_quote(
                 &contract.exch_seg,
                 &contract.token,
                 self.config.data_gap_threshold_sec,
@@ -401,7 +414,7 @@ impl TradingApp {
             return Ok(());
         }
         let limit = order_limit(
-            quote,
+            quote.price,
             contract.tick_size,
             Side::Buy,
             self.config.execution_slippage_pct,
@@ -414,7 +427,7 @@ impl TradingApp {
             .values()
             .map(|open| f64::from(open.position.quantity) * open.position.entry_price)
             .sum();
-        let (daily_pnl, _) = self.daily_results(day);
+        let (daily_pnl, _) = self.state.daily_results(day);
         let available = (self.config.capital + daily_pnl - invested).max(0.0);
         let budget = position_budget(&self.config, vix, days).min(available);
         let max_qty = contract
@@ -472,7 +485,7 @@ impl TradingApp {
                         side: Side::Buy,
                         reason,
                         underlying_ltp: bar.close,
-                        option_ltp: quote,
+                        option_ltp: quote.price,
                         vix,
                     },
                 ))
@@ -482,6 +495,10 @@ impl TradingApp {
         state
             .last_entry
             .insert(contract.name.clone(), bar.timestamp);
+        let paper_fill = self
+            .config
+            .enable_paper_trading
+            .then(|| PaperFill::from_quote(quote, Side::Buy, quantity, contract.lotsize, limit));
         self.queue(
             state,
             OrderIntent {
@@ -490,18 +507,30 @@ impl TradingApp {
                 side: Side::Buy,
                 quantity,
                 limit,
+                paper_fill,
             },
             OrderPurpose::Entry(position),
         )
         .await
     }
 
-    async fn update_positions(&mut self, force_exit: Option<&str>) -> Result<()> {
+    fn halt_for_day(&mut self, day: NaiveDate) -> Result<()> {
+        if self.state.risk_halt_day == Some(day) {
+            return Ok(());
+        }
+        let mut state = self.state.clone();
+        state.risk_halt_day = Some(day);
+        self.commit(state)
+    }
+
+    async fn update_positions(&mut self, force_exit: Option<&str>) -> Result<bool> {
+        let mut healthy = true;
         let ids: Vec<_> = self.state.positions.keys().cloned().collect();
         for id in ids {
             if self.state.pending.values().any(|pending| {
                 matches!(&pending.purpose, OrderPurpose::Exit { position_id, .. } if position_id == &id)
             }) {
+                healthy = false;
                 continue;
             }
             let mut state = self.state.clone();
@@ -515,7 +544,7 @@ impl TradingApp {
             let contract = open.instrument.clone();
             let quote = match self
                 .broker
-                .get_fresh_ltp(
+                .get_fresh_quote(
                     &contract.exch_seg,
                     &contract.token,
                     self.config.data_gap_threshold_sec,
@@ -525,6 +554,7 @@ impl TradingApp {
                 Ok(price) => price,
                 Err(err) => {
                     self.commit(state)?;
+                    healthy = false;
                     warn!(
                         symbol = contract.symbol,
                         "Could not mark position or submit exit: {err}"
@@ -542,26 +572,31 @@ impl TradingApp {
             {
                 open.exit_reason = Some("CARRIED_POSITION".into());
             }
-            open.mark(quote, &self.config);
+            open.mark(quote.price, &self.config);
             let reason = open.exit_reason.clone();
             let quantity = open.position.quantity;
             if let Some(reason) = reason {
+                healthy = false;
                 if Utc::now().with_timezone(&Kolkata).time() >= self.times.close {
                     self.commit(state)?;
                     continue;
                 }
                 let limit = order_limit(
-                    quote,
+                    quote.price,
                     contract.tick_size,
                     Side::Sell,
                     self.config.execution_slippage_pct,
                 );
+                let paper_fill = self.config.enable_paper_trading.then(|| {
+                    PaperFill::from_quote(quote, Side::Sell, quantity, contract.lotsize, limit)
+                });
                 let order = OrderIntent {
                     tag: uuid::Uuid::new_v4().simple().to_string(),
                     instrument: contract,
                     side: Side::Sell,
                     quantity,
                     limit,
+                    paper_fill,
                 };
                 self.commit(state)?;
                 if let Err(err) = self
@@ -581,7 +616,7 @@ impl TradingApp {
                 self.commit(state)?;
             }
         }
-        Ok(())
+        Ok(healthy)
     }
 
     async fn queue(
@@ -592,14 +627,17 @@ impl TradingApp {
     ) -> Result<()> {
         if !self.config.enable_paper_trading {
             self.broker.authenticate().await?;
-            if order.side == Side::Sell {
-                let quantity = self.broker.net_position(&order.instrument).await?;
-                if quantity != i64::from(order.quantity) {
-                    return Err(TradingError::RecoveryFailed(format!(
-                        "Kotak reports {quantity} units of {}; journal expects {}. Reconcile before selling.",
-                        order.instrument.symbol, order.quantity,
-                    )));
-                }
+            let quantity = self.broker.net_position(&order.instrument).await?;
+            let expected = if order.side == Side::Sell {
+                i64::from(order.quantity)
+            } else {
+                0
+            };
+            if quantity != expected {
+                return Err(TradingError::RecoveryFailed(format!(
+                    "Kotak reports {quantity} units of {}; journal expects {expected}. Reconcile before placing the order.",
+                    order.instrument.symbol,
+                )));
             }
             let time = Utc::now().with_timezone(&Kolkata).time();
             if time < market_open()
@@ -610,6 +648,9 @@ impl TradingApp {
                     "Order preparation crossed the execution window".into(),
                 ));
             }
+        }
+        if order.side == Side::Buy && self.shutdown_requested.load(Ordering::Relaxed) {
+            return Ok(());
         }
         saved.pending.insert(
             order.tag.clone(),
@@ -653,9 +694,17 @@ impl TradingApp {
             {
                 Ok(Some(fill)) if fill.terminal => {
                     let mut state = self.state.clone();
-                    state.settle(tag, &fill, &self.config, Utc::now())?;
+                    if let Err(error) = state.settle(tag, &fill, &self.config, Utc::now()) {
+                        error!(%tag, "Broker report needs reconciliation: {error}");
+                        continue;
+                    }
                     self.commit(state)?;
                     info!(%tag, broker_order = fill.id, filled_quantity = fill.quantity, "Order reconciled");
+                }
+                Ok(Some(fill)) if item.broker_id.is_none() => {
+                    let mut state = self.state.clone();
+                    state.pending.get_mut(tag).expect("saved intent").broker_id = Some(fill.id);
+                    self.commit(state)?;
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => {
@@ -750,8 +799,8 @@ fn latest_closed_hour(now: NaiveTime, grace: u64) -> Option<NaiveTime> {
 
 fn order_limit(quote: f64, tick: f64, side: Side, slippage: f64) -> f64 {
     let ticks = match side {
-        Side::Buy => (quote * (1.0 + slippage) / tick).ceil(),
-        Side::Sell => (quote * (1.0 - slippage) / tick).floor(),
+        Side::Buy => (quote * (1.0 + slippage) / tick + 1e-8).floor(),
+        Side::Sell => (quote * (1.0 - slippage) / tick - 1e-8).ceil(),
     };
     ticks.max(1.0) * tick
 }
@@ -865,6 +914,7 @@ mod tests {
             side: Side::Buy,
             quantity: 50,
             limit: 120.0,
+            paper_fill: None,
         };
         let position = Position {
             position_id: "entry".into(),
@@ -917,6 +967,7 @@ mod tests {
             side: Side::Sell,
             quantity: 50,
             limit: 95.0,
+            paper_fill: None,
         };
         state.pending.insert(
             "exit".into(),
@@ -942,6 +993,15 @@ mod tests {
         assert_eq!(state.positions["entry"].position.quantity, 25);
         assert_eq!(state.trades[0].pnl, -625.0);
         assert!(state.pending.is_empty());
+        assert_eq!(state.positions["entry"].position.pnl, -625.0);
+        let day = now.with_timezone(&Kolkata).date_naive();
+        assert_eq!(state.daily_results(day), (-625.0, 0));
+        let mut state = state;
+        state.risk_halt_day = Some(day);
+        journal.save(&state).unwrap();
+        drop(journal);
+        let (journal, persisted) = Journal::open(path.clone()).unwrap();
+        assert_eq!(persisted.risk_halt_day, Some(day));
         drop(journal);
         std::fs::remove_file(path.with_extension("lock")).unwrap();
         std::fs::remove_file(path).unwrap();

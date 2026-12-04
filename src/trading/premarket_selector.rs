@@ -184,7 +184,7 @@ impl PremarketSelector {
         let min_dte_index = 2;  // Skip if < 2 days for indices
         let min_dte_stock = 7;  // Skip if < 7 days for stocks
         
-        for (idx, expiry_str) in expiries.iter().enumerate() {
+        for expiry_str in &expiries {
             // Parse expiry date from string (format: "14NOV2024" or "28NOV2024")
             if let Some(expiry_date) = self.parse_expiry_date(expiry_str) {
                 let dte = (expiry_date - now).num_days();
@@ -299,7 +299,6 @@ impl PremarketSelector {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn test_atm_calculation() {

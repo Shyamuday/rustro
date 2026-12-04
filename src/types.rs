@@ -274,20 +274,10 @@ pub struct Config {
     pub vix_mult_anchors: VixMultipliers,
     pub dte_mult: DteMultipliers,
     
-    // Order Retry
-    pub order_retry_steps_pct: Vec<f64>,
-    pub order_max_retries: u32,
-    pub order_retry_backoffs_sec: Vec<u64>,
-    pub retry_cap_sec: u64,
-    
     // Token Management
-    pub token_expiry_warning_min: i64,
-    pub token_grace_to_flatten_sec: u64,
-    pub token_check_interval_sec: u64,
     
     // Data Quality
     pub data_gap_threshold_sec: u64,
-    pub data_gap_check_interval_sec: u64,
     pub recovery_timeout_sec: u64,
     
     // Broker Constraints
@@ -300,12 +290,6 @@ pub struct Config {
     pub rate_limit_orders: u32,
     pub rate_limit_market_data: u32,
     pub rate_limit_historical: u32,
-    
-    // WebSocket
-    pub ws_ping_interval_sec: u64,
-    pub ws_pong_timeout_sec: u64,
-    pub ws_reconnect_backoff_sec: Vec<u64>,
-    pub ws_max_reconnects_per_minute: u32,
     
     // Strategy
     pub daily_adx_period: usize,
@@ -323,15 +307,11 @@ pub struct Config {
     pub strike_subscription_count: usize,
     
     // Feature Flags
-    pub strategy_invalidate_on_recompute: bool,
     pub use_trailing_stop: bool,
-    pub use_underlying_soft_check: bool,
     pub enable_paper_trading: bool,
     
     // Logging
     pub log_level: String,
-    pub log_rotation: String,
-    pub log_retention_days: u32,
     pub audit_trail_enabled: bool,
     
     // Trading Symbols
