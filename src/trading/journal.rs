@@ -226,3 +226,130 @@ pub fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
     std::fs::rename(temporary, path)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::OrderManager;
+    use crate::{OptionType, Side};
+
+    #[tokio::test]
+    async fn paper_orders_and_partial_exits_survive_journal_reopen() {
+        let root = std::env::temp_dir().join(format!("rustro-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("state.json");
+        let (journal, mut state) = Journal::open(path.clone()).unwrap();
+        assert!(Journal::open(path.clone()).is_err());
+        let now = Utc::now();
+        let contract = Instrument {
+            token: "55".into(),
+            symbol: "TCS26DEC3500CE".into(),
+            name: "TCS".into(),
+            expiry: "25DEC2026".into(),
+            strike: 3500.0,
+            lotsize: 25,
+            instrument_type: "OPTSTK".into(),
+            exch_seg: "NFO".into(),
+            tick_size: 0.05,
+            freeze_quantity: Some(1800),
+        };
+        let order = OrderIntent {
+            tag: "entry".into(),
+            instrument: contract.clone(),
+            side: Side::Buy,
+            quantity: 50,
+            limit: 120.0,
+            paper_fill: None,
+        };
+        let position = Position {
+            position_id: "entry".into(),
+            symbol: contract.symbol.clone(),
+            underlying: contract.name.clone(),
+            strike: 3500,
+            option_type: OptionType::CE,
+            side: Side::Buy,
+            quantity: 0,
+            entry_price: 0.0,
+            entry_time: now,
+            entry_time_ms: now.timestamp_millis(),
+            underlying_entry: 3500.0,
+            stop_loss: 0.0,
+            target: None,
+            trailing_stop: None,
+            trailing_active: false,
+            current_price: 0.0,
+            pnl: 0.0,
+            pnl_pct: 0.0,
+            status: PositionStatus::Open,
+            entry_reason: "fixture".into(),
+            idempotency_key: "entry".into(),
+        };
+        let orders = OrderManager::paper();
+        state.pending.insert(
+            "entry".into(),
+            PendingOrder {
+                order: order.clone(),
+                purpose: OrderPurpose::Entry(position),
+                broker_id: None,
+            },
+        );
+        journal.save(&state).unwrap();
+        drop(journal);
+
+        let (journal, mut state) = Journal::open(path.clone()).unwrap();
+        assert!(state.positions.is_empty());
+        let fill = orders.reconcile(&order, None).await.unwrap().unwrap();
+        let config: Config = toml::from_str(include_str!("../../config.toml")).unwrap();
+        state.settle("entry", &fill, &config, now).unwrap();
+        let open = state.positions.get_mut("entry").unwrap();
+        assert_eq!(open.position.entry_price, 120.0);
+        open.mark(95.0, &config);
+        assert_eq!(open.exit_reason.as_deref(), Some("STOP_LOSS"));
+
+        let exit = OrderIntent {
+            tag: "exit".into(),
+            instrument: contract,
+            side: Side::Sell,
+            quantity: 50,
+            limit: 95.0,
+            paper_fill: None,
+        };
+        state.pending.insert(
+            "exit".into(),
+            PendingOrder {
+                order: exit,
+                purpose: OrderPurpose::Exit {
+                    position_id: "entry".into(),
+                    reason: "STOP_LOSS".into(),
+                },
+                broker_id: Some("123".into()),
+            },
+        );
+        let partial = BrokerOrder {
+            id: "123".into(),
+            quantity: 25,
+            average_price: Some(95.0),
+            terminal: true,
+        };
+        state.settle("exit", &partial, &config, now).unwrap();
+        journal.save(&state).unwrap();
+        drop(journal);
+        let (journal, state) = Journal::open(path.clone()).unwrap();
+        assert_eq!(state.positions["entry"].position.quantity, 25);
+        assert_eq!(state.trades[0].pnl, -625.0);
+        assert!(state.pending.is_empty());
+        assert_eq!(state.positions["entry"].position.pnl, -625.0);
+        let day = now.with_timezone(&Kolkata).date_naive();
+        assert_eq!(state.daily_results(day), (-625.0, 0));
+        let mut state = state;
+        state.risk_halt_day = Some(day);
+        journal.save(&state).unwrap();
+        drop(journal);
+        let (journal, persisted) = Journal::open(path.clone()).unwrap();
+        assert_eq!(persisted.risk_halt_day, Some(day));
+        drop(journal);
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}

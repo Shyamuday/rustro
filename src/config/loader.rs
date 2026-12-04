@@ -16,7 +16,7 @@ pub fn load_config<P: AsRef<Path>>(path: P) -> Result<Config> {
     Ok(config)
 }
 
-fn validate_config(config: &Config) -> Result<()> {
+pub(crate) fn validate_config(config: &Config) -> Result<()> {
     let parse_time = |value: &str| {
         chrono::NaiveTime::parse_from_str(value, "%H:%M:%S").map_err(|_| {
             TradingError::ConfigError(format!("Invalid market time {value:?}, expected HH:MM:SS"))
