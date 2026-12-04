@@ -1,5 +1,7 @@
 # 🎉 Multi-Asset Historical Sync Implementation - Complete
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## ✅ What Was Implemented
 
 ### 1. **Automatic Token Extraction** (`src/broker/token_extractor.rs`)
@@ -210,7 +212,6 @@ cargo run --bin extract_tokens --release
 ```
 
 **What it does**:
-- Downloads instrument master from Angel One
 - Identifies all tokens automatically
 - Exports to `data/extracted_tokens.json`
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 
-use crate::broker::{AngelOneClient, InstrumentCache, TokenExtractor};
+use crate::broker::{KotakClient, InstrumentCache, TokenExtractor};
 use crate::data::ConcurrentBarStore;
 use crate::error::Result;
 use crate::types::Instrument;
@@ -126,7 +126,7 @@ pub struct AssetSyncReport {
 
 /// Multi-asset historical data synchronizer
 pub struct MultiAssetHistoricalSync {
-    broker: Arc<AngelOneClient>,
+    broker: Arc<KotakClient>,
     instrument_cache: Arc<InstrumentCache>,
     bar_stores: HashMap<String, Arc<ConcurrentBarStore>>,
     config: Arc<Config>,
@@ -136,7 +136,7 @@ pub struct MultiAssetHistoricalSync {
 
 impl MultiAssetHistoricalSync {
     pub fn new(
-        broker: Arc<AngelOneClient>,
+        broker: Arc<KotakClient>,
         instrument_cache: Arc<InstrumentCache>,
         config: Arc<Config>,
     ) -> Self {
@@ -652,7 +652,7 @@ impl MultiAssetHistoricalSync {
         
         // For options, download last 30 days of daily data
         let from_daily = to_date - Duration::days(30);
-        let daily_bars = match self.broker.get_candles(&instrument.token, "ONE_DAY", from_daily, to_date).await {
+        let daily_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_DAY", from_daily, to_date).await {
             Ok(bars) => bars,
             Err(_) => Vec::new(),
         };
@@ -660,7 +660,7 @@ impl MultiAssetHistoricalSync {
 
         // Download last 7 days of hourly data
         let from_hourly = to_date - Duration::days(7);
-        let hourly_bars = match self.broker.get_candles(&instrument.token, "ONE_HOUR", from_hourly, to_date).await {
+        let hourly_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_HOUR", from_hourly, to_date).await {
             Ok(bars) => bars,
             Err(_) => Vec::new(),
         };

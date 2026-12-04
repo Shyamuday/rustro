@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
-use crate::broker::{AngelOneClient, InstrumentCache};
+use crate::broker::{KotakClient, InstrumentCache};
 use crate::data::ConcurrentBarStore;
 use crate::error::Result;
 use crate::types::Instrument;
@@ -31,7 +31,7 @@ pub struct DataQualityMetrics {
 }
 
 pub struct HistoricalDataSync {
-    broker: Arc<AngelOneClient>,
+    broker: Arc<KotakClient>,
     instrument_cache: Arc<InstrumentCache>,
     daily_store: Arc<ConcurrentBarStore>,
     hourly_store: Arc<ConcurrentBarStore>,
@@ -41,7 +41,7 @@ pub struct HistoricalDataSync {
 
 impl HistoricalDataSync {
     pub fn new(
-        broker: Arc<AngelOneClient>,
+        broker: Arc<KotakClient>,
         instrument_cache: Arc<InstrumentCache>,
         daily_store: Arc<ConcurrentBarStore>,
         hourly_store: Arc<ConcurrentBarStore>,
@@ -256,7 +256,7 @@ impl HistoricalDataSync {
         // For options, we typically need less history (they expire weekly/monthly)
         // Download last 30 days of daily data
         let from_daily = to_date - Duration::days(30);
-        let daily_bars = match self.broker.get_candles(&instrument.token, "ONE_DAY", from_daily, to_date).await {
+        let daily_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_DAY", from_daily, to_date).await {
             Ok(bars) => bars,
             Err(_) => Vec::new(), // Option might not have existed 30 days ago
         };
@@ -264,7 +264,7 @@ impl HistoricalDataSync {
 
         // Download last 7 days of hourly data (options are short-term)
         let from_hourly = to_date - Duration::days(7);
-        let hourly_bars = match self.broker.get_candles(&instrument.token, "ONE_HOUR", from_hourly, to_date).await {
+        let hourly_bars = match self.broker.get_candles_with_exchange(&instrument.token, &instrument.exch_seg, "ONE_HOUR", from_hourly, to_date).await {
             Ok(bars) => bars,
             Err(_) => Vec::new(),
         };

@@ -1,8 +1,9 @@
 # Option Trading Bot - Authoritative Event-Driven Logic Specification
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 **Version**: 2.0  
 **Date**: 2025-01-15  
-**Architecture**: Data-Driven Event System (Angel One + JSON, No Database)
 
 ---
 
@@ -640,7 +641,6 @@ EVENT_NAME
 
 #### EVENT_LOGIN_API_CALLED
 
-- **Trigger**: Called Angel One login API
 - **Payload**: `{attempt_id: string, ts: timestamp}`
 - **Handlers**: Auth manager
 - **Next**: `EVENT_TOKEN_LOADED` or `EVENT_TOKEN_NOT_FOUND`
@@ -680,7 +680,6 @@ EVENT_NAME
 
 #### EVENT_BROKER_CLIENT_READY
 
-- **Trigger**: SmartAPI HTTP and WebSocket clients initialized
 - **Payload**: `{rest_base_url: string, ws_url: string}`
 - **Handlers**: Broker client manager
 - **Next**: `EVENT_TRADING_DAY_CHECK`
@@ -1907,7 +1906,6 @@ DATA_GAP_THRESHOLD: 60 # seconds without ticks
 DATA_GAP_CHECK_INTERVAL: 60 # seconds, check every minute
 RECOVERY_TIMEOUT: 60 # seconds to recover data
 
-# Broker Constraints (Angel One specific)
 FREEZE_QUANTITY:
   NIFTY: 36000 # 720 lots × 50
   BANKNIFTY: 14400 # 960 lots × 15
@@ -1919,7 +1917,6 @@ LOT_SIZE:
 TICK_SIZE: 0.05 # Minimum price increment
 PRICE_BAND_PCT: 0.20 # ±20% of LTP
 
-# Rate Limiting (Angel One SmartAPI)
 RATE_LIMIT_ORDERS: 10 # requests/second
 RATE_LIMIT_MARKET_DATA: 3 # requests/second
 RATE_LIMIT_HISTORICAL: 3 # requests/second
@@ -2306,8 +2303,6 @@ def replay_unprocessed_events():
 
 ### Phase 2: Broker Integration
 
-- [ ] Angel One REST API client
-- [ ] Angel One WebSocket client
 - [ ] Token manager (storage, refresh, monitoring)
 - [ ] Rate limiter (token bucket algorithm)
 - [ ] Instrument master downloader and parser
@@ -3030,7 +3025,6 @@ Example:
 
 **Input**: Option symbol
 
-**Output**: Angel One instrument token
 
 ```
 function get_broker_token(symbol):
@@ -3385,7 +3379,6 @@ log("Recovery completed, resuming entries")
 
 #### VIX Data Source
 
-**Angel One provides VIX as "INDIA VIX" symbol**:
 
 ```
 At market open:
@@ -3544,7 +3537,6 @@ function check_vix_resume():
 
 ---
 
-## Angel One SmartAPI Implementation Details
 
 ### 1. Authentication Flow
 
@@ -3603,7 +3595,6 @@ function check_vix_resume():
 **Connection URL**:
 
 ```
-wss://smartapisocket.angelone.in/smart-stream
 
 Modes:
 - Mode 1: LTP only
@@ -3697,7 +3688,6 @@ send({
 
 ```
 1. Download CSV
-   GET https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json
 
    Note: Despite URL, this returns JSON, not CSV
 
@@ -3879,7 +3869,6 @@ Response:
 **Workaround for Options**:
 
 ```
-// Options historical data NOT available via Angel One API
 // Must build from tick data or use alternative source
 
 Alternative: Maintain own bar database from WebSocket ticks
@@ -3945,7 +3934,6 @@ function reconcile_positions():
 
 ### 7. Rate Limiting
 
-**Angel One Limits**:
 
 - **Order placement**: 10 requests/second
 - **Market data (REST)**: 3 requests/second
@@ -4007,7 +3995,6 @@ On token refresh:
 
 #### Quirk 2: Historical Data for Options Not Available
 
-**Problem**: Angel One API doesn't provide historical candle data for options.
 
 **Workaround**:
 
@@ -4088,7 +4075,6 @@ rustro/
 │   │   └── settings.rs
 │   ├── broker/
 │   │   ├── mod.rs
-│   │   ├── angel_one.rs      // REST API client
 │   │   ├── websocket.rs       // WebSocket client
 │   │   └── types.rs           // Broker-specific types
 │   ├── events/

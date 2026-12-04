@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::path::Path;
 use tokio::sync::RwLock;
 use tokio::fs;
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use tracing::{info, warn};
 use serde::{Deserialize, Serialize};
 
-use crate::broker::AngelOneClient;
+use crate::broker::KotakClient;
 use crate::error::{Result, TradingError};
 use crate::types::{Instrument, OptionType};
 
@@ -21,7 +21,7 @@ struct CacheMetadata {
 
 /// Instrument cache for fast lookups
 pub struct InstrumentCache {
-    broker: Arc<AngelOneClient>,
+    broker: Arc<KotakClient>,
     instruments: Arc<RwLock<Vec<Instrument>>>,
     token_map: Arc<RwLock<HashMap<String, Instrument>>>,
     last_updated: Arc<RwLock<Option<DateTime<Utc>>>>,
@@ -29,13 +29,13 @@ pub struct InstrumentCache {
 }
 
 impl InstrumentCache {
-    pub fn new(broker: Arc<AngelOneClient>) -> Self {
+    pub fn new(broker: Arc<KotakClient>) -> Self {
         InstrumentCache {
             broker,
             instruments: Arc::new(RwLock::new(Vec::new())),
             token_map: Arc::new(RwLock::new(HashMap::new())),
             last_updated: Arc::new(RwLock::new(None)),
-            cache_path: "data/instrument_cache.json".to_string(),
+            cache_path: "data/kotak_instruments.json".to_string(),
         }
     }
     
@@ -228,7 +228,9 @@ impl InstrumentCache {
             });
         } else {
             // Get nearest expiry (weekly)
-            candidates.sort_by_key(|i| &i.expiry);
+            let today = Utc::now().with_timezone(&chrono_tz::Asia::Kolkata).date_naive();
+            candidates.retain(|i| NaiveDate::parse_from_str(&i.expiry, "%d%b%Y").is_ok_and(|date| date >= today));
+            candidates.sort_by_key(|i| NaiveDate::parse_from_str(&i.expiry, "%d%b%Y").ok());
         }
         
         let instrument = candidates.first()
@@ -286,44 +288,15 @@ impl InstrumentCache {
         options
     }
     
-    /// Check if cache needs refresh
-    /// Returns true if:
-    /// 1. Cache is empty (never downloaded)
-    /// 2. Cache is very old (more than 30 days)
-    /// 3. Cache is from a different month (new month started)
+    /// Download the current Kotak instrument master on each new IST date.
     pub async fn needs_refresh(&self) -> bool {
+        use chrono_tz::Asia::Kolkata;
+        let today = Utc::now().with_timezone(&Kolkata).date_naive();
         let last_updated = self.last_updated.read().await;
-        
-        match *last_updated {
-            None => {
-                // No cache available - must download
-                true
-            }
-            Some(last) => {
-                let now = Utc::now();
-                let diff = now - last;
-                
-                // Check if cache is very old (more than 30 days)
-                if diff.num_days() >= 30 {
-                    return true;
-                }
-                
-                // Check if cache is from a different month (new month started)
-                let now_ist = now.with_timezone(&chrono_tz::Asia::Kolkata);
-                let last_ist = last.with_timezone(&chrono_tz::Asia::Kolkata);
-                
-                // If month or year changed, need to refresh
-                if now_ist.date_naive().month() != last_ist.date_naive().month() 
-                    || now_ist.date_naive().year() != last_ist.date_naive().year() {
-                    return true;
-                }
-                
-                // Otherwise, don't refresh (once downloaded in a month, no need to download again)
-                false
-            }
-        }
+        let count = self.instruments.read().await.len();
+        count == 0 || last_updated.is_none_or(|last| last.with_timezone(&Kolkata).date_naive() != today)
     }
-    
+
     /// Get cache size
     pub async fn size(&self) -> usize {
         let instruments = self.instruments.read().await;

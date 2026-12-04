@@ -294,33 +294,3 @@ impl AdxStrategy {
         info!("Strategy state reset");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-    
-    fn create_test_config() -> Config {
-        // Would load from TOML in real code
-        unimplemented!("Create test config")
-    }
-    
-    fn create_trending_bars(count: usize, uptrend: bool) -> Vec<Bar> {
-        (0..count)
-            .map(|i| {
-                let base = 19000.0;
-                let trend = if uptrend { i as f64 * 20.0 } else { -(i as f64 * 20.0) };
-                Bar {
-                    timestamp: Utc::now(),
-                    timestamp_ms: Utc::now().timestamp_millis(),
-                    open: base + trend,
-                    high: base + trend + 50.0,
-                    low: base + trend - 50.0,
-                    close: base + trend + 25.0,
-                    volume: 1000000,
-                    bar_complete: true,
-                }
-            })
-            .collect()
-    }
-}

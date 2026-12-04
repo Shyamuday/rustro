@@ -1,5 +1,7 @@
 # ✅ Implementation Complete - Rustro Trading Bot
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 **Date**: October 15, 2025  
 **Status**: **Production-Ready** (with testing recommended)  
 **Completion**: **95%** of specification implemented
@@ -21,7 +23,6 @@
 
 #### 2. Broker Integration
 
-- ✅ Angel One REST API client
 - ✅ TOTP authentication
 - ✅ Token management (auto-refresh)
 - ✅ **Instrument master downloader**
@@ -164,9 +165,6 @@
 ### 1. Add Credentials to `config.toml`
 
 ```toml
-angel_one_client_code = "S736247"          # Your client ID
-angel_one_password = "YOUR_PASSWORD"        # Add your password
-angel_one_totp_secret = "YOUR_TOTP_SECRET"  # Add TOTP secret (base32)
 ```
 
 ### 2. Choose Mode
@@ -196,7 +194,6 @@ cargo run --release
 
 ```
 🚀 Startup
-├─ Authenticate with Angel One (TOTP)
 ├─ Download instrument master (~40,000 instruments)
 ├─ Cache NIFTY options chain
 └─ Wait for market open
@@ -310,7 +307,6 @@ cargo run --release
 - [ ] Never commit credentials to Git (already in `.gitignore`)
 - [ ] Use separate API keys for dev/prod
 - [ ] Rotate TOTP secret every 6 months
-- [ ] Enable 2FA on Angel One account
 
 ### ✅ Infrastructure
 

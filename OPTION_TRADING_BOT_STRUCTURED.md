@@ -1,5 +1,7 @@
 # Option Trading Bot - Structured Implementation Guide
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## Document Overview
 
 This document reorganizes the option trading bot implementation into reusable components with clear flowcharts showing when and how to use each module. All logic and details are preserved while eliminating repetition.
@@ -1173,10 +1175,6 @@ environment = "production"  # development, staging, production
 trading_mode = "paper"      # paper or live
 
 [broker]
-name = "angelone"
-api_base_url = "https://apiconnect.angelbroking.com"
-ws_url = "wss://smartapisocket.angelbroking.com"
-client_code = "${SMARTAPI_CLIENT_CODE}"  # From environment
 
 [strategy]
 name = "adx_trend_following"

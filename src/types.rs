@@ -240,6 +240,8 @@ pub struct Instrument {
     pub instrument_type: String,
     pub exch_seg: String,
     pub tick_size: f64,
+    #[serde(default)]
+    pub freeze_quantity: Option<i32>,
 }
 
 /// Configuration for the trading bot
@@ -335,13 +337,16 @@ pub struct Config {
     // Trading Symbols
     pub trading_symbols: Vec<String>,  // Symbols to trade (empty = use all from hourly_data_tokens.json)
     
-    // Broker Credentials
-    pub angel_one_client_code: String,
-    pub angel_one_password: String,
-    pub angel_one_mpin: Option<String>,
-    pub angel_one_totp_secret: String,
-    pub angel_one_api_key: String,
-    pub angel_one_secret_key: String,
+    /// Total capital allocated to this process, used as a risk ceiling.
+    pub capital: f64,
+    #[serde(default = "default_execution_slippage")]
+    pub execution_slippage_pct: f64,
+    #[serde(default = "default_market_calendar_year")]
+    pub market_calendar_year: i32,
+    /// Extra NSE holidays in YYYY-MM-DD format.
+    #[serde(default)]
+    pub extra_market_holidays: Vec<String>,
+
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -393,3 +398,11 @@ impl Config {
     }
 }
 
+
+fn default_execution_slippage() -> f64 {
+    0.005
+}
+
+fn default_market_calendar_year() -> i32 {
+    2026
+}

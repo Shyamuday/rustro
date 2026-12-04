@@ -43,11 +43,18 @@ impl HybridBarStore {
         // Write to disk immediately for durability
         self.append_to_disk(&bar).await?;
         
-        // Add to memory buffer
-        if self.memory_buffer.len() >= self.memory_capacity {
-            self.memory_buffer.pop_front();
+        // Add or replace the in-memory bar at this timestamp.
+        if self.memory_capacity > 0 {
+            if let Some(existing) = self.memory_buffer.iter_mut().find(|existing| existing.timestamp == bar.timestamp) {
+                *existing = bar;
+            } else {
+                let index = self.memory_buffer.partition_point(|existing| existing.timestamp < bar.timestamp);
+                self.memory_buffer.insert(index, bar);
+                if self.memory_buffer.len() > self.memory_capacity {
+                    self.memory_buffer.pop_front();
+                }
+            }
         }
-        self.memory_buffer.push_back(bar);
         
         self.total_bars += 1;
         
@@ -140,11 +147,10 @@ impl HybridBarStore {
             }
         }
         
-        // Combine disk + memory, take last N
-        disk_bars.extend(self.memory_buffer.iter().cloned());
-        
-        let result = disk_bars
-            .into_iter()
+        let unique: std::collections::BTreeMap<_, _> = disk_bars.into_iter()
+            .chain(self.memory_buffer.iter().cloned()).map(|bar| (bar.timestamp, bar)).collect();
+        let result = unique
+            .into_values()
             .rev()
             .take(n)
             .rev()
@@ -164,20 +170,21 @@ impl HybridBarStore {
         let reader = BufReader::new(file);
         let mut lines = reader.lines();
         
-        let mut all_bars = Vec::new();
+        let mut all_bars = std::collections::BTreeMap::new();
         while let Some(line) = lines.next_line().await? {
             if let Ok(bar) = serde_json::from_str::<Bar>(&line) {
-                all_bars.push(bar);
+                all_bars.insert(bar.timestamp, bar);
             }
         }
         
         self.total_bars = all_bars.len();
         
         // Load last N into memory
+        self.memory_buffer.clear();
         let bars_to_load: Vec<Bar> = all_bars
-            .into_iter()
+            .into_values()
             .rev()
-            .take(load_last_n)
+            .take(load_last_n.min(self.memory_capacity))
             .rev()
             .collect();
         

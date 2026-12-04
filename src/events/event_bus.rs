@@ -1,13 +1,13 @@
 /// Event Bus - Pub/Sub system for event-driven architecture
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, error, warn};
 
 use super::types::{Event, EventType};
 use crate::error::{Result, TradingError};
 
-pub type EventHandler = Arc<dyn Fn(Event) -> futures_util::future::BoxFuture<'static, Result<()>> + Send + Sync>;
+pub type EventHandler = Arc<dyn Fn(Event) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>> + Send + Sync>;
 
 /// Event bus for publish-subscribe pattern
 pub struct EventBus {
@@ -71,7 +71,10 @@ impl EventBus {
         }
         
         // Log event to file
-        self.log_event(&event).await?;
+        if let Err(error) = self.log_event(&event).await {
+            self.processed_events.write().await.remove(&event.idempotency_key);
+            return Err(error);
+        }
         
         // Send to event processing queue
         self.tx.send(event).map_err(|e| {

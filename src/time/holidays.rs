@@ -62,8 +62,14 @@ pub fn is_trading_day(date: NaiveDate) -> bool {
     }
     
     // Check holiday
-    let holidays = get_nse_holidays_2025();
-    !holidays.contains(&date)
+    match date.year() {
+        2025 => !get_nse_holidays_2025().contains(&date),
+        // NSE/FAOP/71777 and NSE/FAOP/72262.
+        2026 => !matches!((date.month(), date.day()),
+            (1, 15 | 26) | (3, 3 | 26 | 31) | (4, 3 | 14) | (5, 1 | 28) | (6, 26)
+            | (9, 14) | (10, 2 | 20) | (11, 10 | 24) | (12, 25)),
+        _ => true,
+    }
 }
 
 /// Get next trading day

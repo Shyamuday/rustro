@@ -1,8 +1,9 @@
 # 🔍 Automatic Token Extraction System
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## Overview
 
-The system **automatically extracts and identifies tokens** from the Angel One instrument master. No manual token lookup required!
 
 ## How It Works
 
@@ -12,7 +13,6 @@ let instrument_cache = Arc::new(InstrumentCache::new(broker.clone()));
 instrument_cache.refresh().await?;
 ```
 
-The system downloads ~150,000+ instruments from Angel One, including:
 - **Indices**: NIFTY, BANKNIFTY, FINNIFTY, etc.
 - **Futures**: All active futures contracts
 - **Options**: All active option contracts (CE/PE)
@@ -160,7 +160,6 @@ cargo run --bin extract_tokens --release
 🔍 Automatic Token Extraction Utility
 =====================================
 
-📥 Downloading instrument master from Angel One...
 ✅ Downloaded 156,234 instruments
 
 📊 Analyzing instrument master...

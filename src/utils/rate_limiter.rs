@@ -56,7 +56,7 @@ impl RateLimiter {
             let periods = (elapsed.as_secs_f64() / self.refill_rate.as_secs_f64()) as u32;
             
             let mut tokens = self.tokens.lock().await;
-            *tokens = (*tokens + periods).min(self.capacity);
+            *tokens = tokens.saturating_add(periods.saturating_mul(self.capacity)).min(self.capacity);
             *last_refill = now;
         }
     }

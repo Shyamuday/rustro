@@ -1,24 +1,25 @@
 /// Show daily bias status - count CE/PE/NoTrade
 use rustro::strategy::{BiasDirection, DailyBias};
-use std::collections::HashMap;
+use rustro::{broker::KotakClient, config::load_config};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("📊 Daily Bias Status");
     println!("====================\n");
 
-    // Try to load latest bias data
-    let bias_file = "data/daily_bias_latest.json";
-    
-    if !std::path::Path::new(bias_file).exists() {
-        println!("❌ No daily bias data found yet.");
-        println!("\n💡 To calculate daily bias, run:");
-        println!("   cargo run --release --bin calculate_daily_bias");
-        return Ok(());
-    }
-
-    // Load bias data
-    let bias_json = tokio::fs::read_to_string(bias_file).await?;
+    let config_path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.toml".into());
+    let config = load_config(config_path)?;
+    let account = KotakClient::from_env(&config)?.account_key();
+    let mode = if config.enable_paper_trading { "paper" } else { "live" };
+    let bias_file = format!("data/kotak_{mode}_{account}_bias.json");
+    let bias_json = match tokio::fs::read_to_string(bias_file).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("No daily bias has been calculated yet. Run rustro during the regular session.");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let biases: Vec<DailyBias> = serde_json::from_str(&bias_json)?;
 
     if biases.is_empty() {

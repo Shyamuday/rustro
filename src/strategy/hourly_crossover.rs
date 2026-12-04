@@ -31,14 +31,13 @@ pub struct CrossoverSignal {
 struct CrossoverState {
     last_plus_di: f64,
     last_minus_di: f64,
-    last_adx: f64,
 }
 
 /// Hourly crossover monitor
 pub struct HourlyCrossoverMonitor {
     adx_period: usize,
     adx_threshold: f64,
-    hourly_stores: Arc<RwLock<HashMap<String, Arc<ConcurrentBarStore>>>>,
+    hourly_stores: Arc<RwLock<HashMap<String, (String, Arc<ConcurrentBarStore>)>>>,
     crossover_states: Arc<RwLock<HashMap<String, CrossoverState>>>,
 }
 
@@ -60,7 +59,7 @@ impl HourlyCrossoverMonitor {
         hourly_store: Arc<ConcurrentBarStore>,
     ) {
         let mut stores = self.hourly_stores.write().await;
-        stores.insert(spot_token, hourly_store);
+        stores.insert(spot_token, (underlying.clone(), hourly_store));
         info!("📊 Registered {} for hourly monitoring", underlying);
     }
 
@@ -73,12 +72,12 @@ impl HourlyCrossoverMonitor {
     ) -> Result<Option<CrossoverSignal>> {
         // Get hourly bars
         let stores = self.hourly_stores.read().await;
-        let store = stores.get(spot_token)
+        let (_, store) = stores.get(spot_token)
             .ok_or_else(|| crate::error::TradingError::MissingData(
                 format!("No hourly store for {}", underlying)
             ))?;
 
-        let hourly_bars = store.get_recent(self.adx_period + 10).await?;
+        let hourly_bars = store.get_recent(self.adx_period.saturating_mul(3).saturating_add(10)).await?;
         
         if hourly_bars.len() < self.adx_period + 2 {
             warn!("{}: Not enough hourly bars ({} < {})", 
@@ -92,11 +91,6 @@ impl HourlyCrossoverMonitor {
                 .ok_or_else(|| crate::error::TradingError::InvalidBarData(
                     "Failed to calculate ADX".to_string()
                 ))?;
-
-        // Check ADX threshold
-        if current_adx < self.adx_threshold {
-            return Ok(None);
-        }
 
         // Get previous state
         let mut states = self.crossover_states.write().await;
@@ -119,8 +113,11 @@ impl HourlyCrossoverMonitor {
         states.insert(spot_token.to_string(), CrossoverState {
             last_plus_di: current_plus_di,
             last_minus_di: current_minus_di,
-            last_adx: current_adx,
         });
+
+        if current_adx < self.adx_threshold {
+            return Ok(None);
+        }
 
         // If crossover detected, check alignment
         if let Some(direction) = crossover_direction {
@@ -192,18 +189,11 @@ impl HourlyCrossoverMonitor {
     ) -> Result<Vec<CrossoverSignal>> {
         let mut signals = Vec::new();
 
-        let stores = self.hourly_stores.read().await;
-        
-        for (spot_token, _store) in stores.iter() {
-            // Find underlying name from daily biases
-            if let Some((underlying, daily_bias)) = daily_biases.iter()
-                .find(|(_, _)| true) // Would match by token
-            {
-                if let Some(signal) = self.check_crossover(
-                    underlying,
-                    spot_token,
-                    *daily_bias,
-                ).await? {
+        let symbols: Vec<_> = self.hourly_stores.read().await.iter()
+            .map(|(token, (underlying, _))| (token.clone(), underlying.clone())).collect();
+        for (token, underlying) in symbols {
+            if let Some(&daily_bias) = daily_biases.get(&underlying) {
+                if let Some(signal) = self.check_crossover(&underlying, &token, daily_bias).await? {
                     signals.push(signal);
                 }
             }
@@ -218,12 +208,12 @@ impl HourlyCrossoverMonitor {
         spot_token: &str,
     ) -> Result<Option<(f64, f64, f64)>> {
         let stores = self.hourly_stores.read().await;
-        let store = stores.get(spot_token)
+        let (_, store) = stores.get(spot_token)
             .ok_or_else(|| crate::error::TradingError::MissingData(
                 format!("No hourly store for token {}", spot_token)
             ))?;
 
-        let hourly_bars = store.get_recent(self.adx_period + 10).await?;
+        let hourly_bars = store.get_recent(self.adx_period.saturating_mul(3).saturating_add(10)).await?;
         
         if hourly_bars.len() < self.adx_period + 1 {
             return Ok(None);

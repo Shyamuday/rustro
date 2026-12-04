@@ -1,5 +1,7 @@
 # 🎉 100% COMPLETE - Rustro Trading Bot
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 **Date**: October 15, 2025  
 **Status**: **FULLY IMPLEMENTED** ✅  
 **Completion**: **100%** of specification
@@ -14,7 +16,6 @@ I've just completed the final 5% - **WebSocket real-time data** and **bar aggreg
 
 #### 1. **WebSocket Client** (`src/broker/websocket.rs`)
 
-- ✅ Angel One SmartAPI WebSocket connection
 - ✅ JWT + Feed Token authentication
 - ✅ Subscribe/unsubscribe to instruments
 - ✅ Binary tick data parsing (efficient)
@@ -66,8 +67,6 @@ I've just completed the final 5% - **WebSocket real-time data** and **bar aggreg
 |             | Configuration (TOML)                | ✅      |
 |             | Logging (structured)                | ✅      |
 | **Phase 2** | Broker Integration                  | ✅ 100% |
-|             | Angel One REST API                  | ✅      |
-|             | **Angel One WebSocket**             | ✅ NEW! |
 |             | Token management                    | ✅      |
 |             | **Rate limiter**                    | ✅      |
 |             | Instrument master                   | ✅      |
@@ -163,7 +162,6 @@ Strategy Analysis
 rustro/
 ├── src/
 │   ├── broker/
-│   │   ├── angel_one.rs          ✅ REST API
 │   │   ├── tokens.rs             ✅ Token management
 │   │   ├── instrument_cache.rs   ✅ Fast lookups
 │   │   ├── paper_trading.rs      ✅ Simulation
@@ -219,7 +217,6 @@ rustro/
 
 ```
 1. Load config.toml
-2. Authenticate with Angel One (TOTP)
 3. Download instrument master (~40k instruments)
 4. Cache NIFTY options chain
 5. Setup bar aggregators (1h, 1d)
@@ -309,9 +306,6 @@ When `true`:
 ### 1. Add Credentials
 
 ```toml
-angel_one_client_code = "S736247"
-angel_one_password = "YOUR_PASSWORD"
-angel_one_totp_secret = "YOUR_TOTP_SECRET"
 enable_paper_trading = true  # Start with this
 ```
 
@@ -339,7 +333,6 @@ cargo run --release
 ✅ NIFTY token: 99926000
 ➕ Added aggregator: NIFTY 1h
 ➕ Added aggregator: NIFTY 1d
-🔌 Connecting to Angel One WebSocket...
 ✅ WebSocket connected
 📡 Subscribed to 1 tokens on NFO
 ✅ Tick processing loop started

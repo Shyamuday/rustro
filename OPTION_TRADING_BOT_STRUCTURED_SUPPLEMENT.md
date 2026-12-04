@@ -1,21 +1,20 @@
 # Option Trading Bot - Critical Implementation Details Supplement
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 **This document provides critical details that complement the main structured guide. Use both documents together.**
 
 ---
 
 ## 1. Token Discovery & Instrument Master Management
 
-### 1.1 Angel One Instrument Master (CSV Processing)
 
 **Purpose**: Map strikes to broker tokens for order placement  
-**Source**: Angel One SmartAPI instrument master  
 **Update Frequency**: Daily (new contracts), Monthly (expiry rotation)
 
 #### CSV Download & Structure
 
 ```rust
-// Angel One CSV columns
 struct InstrumentCSV {
     token: String,           // e.g., "99926009"
     symbol: String,          // e.g., "NIFTY23DEC23500CE"
@@ -32,7 +31,6 @@ struct InstrumentCSV {
 **Download URL**:
 
 ```
-https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json
 ```
 
 #### Token Map Construction Flow
@@ -44,8 +42,6 @@ https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.
 
     System Startup OR Daily Refresh (4:00 PM)
             ↓
-    Step 1: Download CSV from Angel One
-    ├─ URL: Angel One instrument master endpoint
     ├─ Fallback: Use cached file from previous day
     └─ Validate: Check file size > 0, valid JSON/CSV format
             ↓
@@ -117,7 +113,6 @@ fn get_option_token(
 
 ---
 
-## 2. Broker-Specific Constraints (Angel One SmartAPI)
 
 ### 2.1 RMS Rules & Limits
 
@@ -198,9 +193,7 @@ fn validate_tick_size(price: f64) -> Result<()> {
 // REUSE: Call before every order
 ```
 
-### 2.2 Angel One API Rate Limits
 
-**REST API Limits** (verify with latest SmartAPI docs):
 
 - Orders: 10 requests/second
 - Market Data: 3 requests/second
@@ -487,7 +480,6 @@ async fn handle_opening_gap() -> Result<()> {
 - **Instrument master CSV processing** (token discovery)
 - **Token map construction & lookup** (strike → broker token)
 - **Broker-specific constraints** (freeze qty, price bands, lot/tick size)
-- **Angel One API rate limits** (REST & WebSocket)
 - **NSE holiday calendar integration** (API, parsing, storage)
 - **Market hours validation** (session detection, order timing)
 - **Gap detection & recovery** (WebSocket gaps, opening gaps)

@@ -479,6 +479,7 @@ mod tests {
                 instrument_type: "INDEX".to_string(),
                 exch_seg: "NSE".to_string(),
                 tick_size: 0.05,
+                freeze_quantity: None,
             },
             Instrument {
                 token: "12345".to_string(),
@@ -490,6 +491,7 @@ mod tests {
                 instrument_type: "OPTIDX".to_string(),
                 exch_seg: "NFO".to_string(),
                 tick_size: 0.05,
+                freeze_quantity: None,
             },
         ]
     }

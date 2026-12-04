@@ -1,5 +1,7 @@
 # Option Trading Bot - Complete Event-Driven Implementation Guide
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 **A fully event-driven architecture showing EXACTLY when to do what**
 
 ---
@@ -123,7 +125,6 @@ This document organizes the entire system as **events** and **handlers**. Each e
 
 **STEP_INIT_BROKER_CLIENT**: Initialize broker API client
 
-- Load broker configuration (Angel One SmartAPI)
 - Set base URLs (REST, WebSocket)
 - Initialize HTTP client with timeout settings
 - Prepare authentication headers
@@ -248,7 +249,6 @@ This document organizes the entire system as **events** and **handlers**. Each e
 **STEP_LOAD_STORED_TOKEN**: Attempt to load stored token
 
 - Check OS credential store (Windows Credential Manager)
-- Look for key: `angelone_jwt_token`
 - If found → parse token and expiry time
 - **Trigger Next**: EVENT_TOKEN_LOADED or EVENT_TOKEN_NOT_FOUND
 
@@ -439,7 +439,6 @@ This document organizes the entire system as **events** and **handlers**. Each e
 
 **STEP_DOWNLOAD_INSTRUMENT_MASTER**: Download from broker
 
-- URL: `https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json`
 - Download CSV/JSON file
 - Validate file size > 0
 - Validate JSON/CSV format
@@ -501,7 +500,6 @@ This document organizes the entire system as **events** and **handlers**. Each e
 
 **STEP_INIT_WEBSOCKET_CLIENT**: Initialize WebSocket client
 
-- URL: `wss://smartapisocket.angelbroking.com`
 - Set connection timeout: 10 seconds
 - Set ping interval: 30 seconds
 - Prepare authentication payload

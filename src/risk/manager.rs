@@ -219,52 +219,6 @@ impl RiskManager {
         false
     }
     
-    /// Calculate position size based on VIX and DTE
-    pub fn calculate_position_size(
-        &self,
-        base_capital: f64,
-        vix: f64,
-        days_to_expiry: i32,
-    ) -> i32 {
-        // VIX multiplier
-        let vix_mult = if vix <= 12.0 {
-            self.config.vix_mult_anchors.vix_12_or_below
-        } else if vix <= 20.0 {
-            // Linear interpolation between 12 and 20
-            let t = (vix - 12.0) / (20.0 - 12.0);
-            self.config.vix_mult_anchors.vix_12_or_below * (1.0 - t) + self.config.vix_mult_anchors.vix_20 * t
-        } else if vix <= 30.0 {
-            // Linear interpolation between 20 and 30
-            let t = (vix - 20.0) / (30.0 - 20.0);
-            self.config.vix_mult_anchors.vix_20 * (1.0 - t) + self.config.vix_mult_anchors.vix_30 * t
-        } else {
-            self.config.vix_mult_anchors.vix_30_or_above
-        };
-        
-        // DTE multiplier
-        let dte_mult = if days_to_expiry >= 5 {
-            self.config.dte_mult.gte_5_days
-        } else if days_to_expiry >= 2 {
-            self.config.dte_mult.days_2_to_4
-        } else {
-            self.config.dte_mult.day_1
-        };
-        
-        // Calculate quantity
-        let base_size = base_capital * (self.config.base_position_size_pct / 100.0);
-        let adjusted_size = base_size * vix_mult * dte_mult;
-        
-        // Round down to nearest lot
-        let quantity = (adjusted_size / 50.0).floor() as i32 * 50;
-        
-        info!(
-            "Position size: VIX={:.1} (mult={:.2}), DTE={} (mult={:.2}) → {} qty",
-            vix, vix_mult, days_to_expiry, dte_mult, quantity
-        );
-        
-        quantity.max(50) // At least 1 lot (NIFTY)
-    }
-    
     /// Pre-entry risk check
     pub async fn pre_entry_risk_check(&self) -> Result<()> {
         // Check circuit breaker
@@ -327,3 +281,31 @@ impl RiskManager {
     }
 }
 
+
+pub fn position_budget(config: &Config, vix: f64, days_to_expiry: i32) -> f64 {
+    // VIX multiplier
+    let vix_mult = if vix <= 12.0 {
+        config.vix_mult_anchors.vix_12_or_below
+    } else if vix <= 20.0 {
+        // Linear interpolation between 12 and 20
+        let t = (vix - 12.0) / (20.0 - 12.0);
+        config.vix_mult_anchors.vix_12_or_below * (1.0 - t) + config.vix_mult_anchors.vix_20 * t
+    } else if vix <= 30.0 {
+        // Linear interpolation between 20 and 30
+        let t = (vix - 20.0) / (30.0 - 20.0);
+        config.vix_mult_anchors.vix_20 * (1.0 - t) + config.vix_mult_anchors.vix_30 * t
+    } else {
+        config.vix_mult_anchors.vix_30_or_above
+    };
+
+    // DTE multiplier
+    let dte_mult = if days_to_expiry >= 5 {
+        config.dte_mult.gte_5_days
+    } else if days_to_expiry >= 2 {
+        config.dte_mult.days_2_to_4
+    } else {
+        config.dte_mult.day_1
+    };
+
+    config.capital * (config.base_position_size_pct / 100.0) * vix_mult * dte_mult
+}

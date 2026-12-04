@@ -1,5 +1,7 @@
 # 📋 Token Filtering & Extraction - Complete Summary
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## 🎯 What Problem Does This Solve?
 
 **Before:** You had to manually find token IDs for NIFTY, BANKNIFTY, options, etc.  
@@ -14,7 +16,6 @@ let instrument_cache = Arc::new(InstrumentCache::new(broker));
 instrument_cache.refresh().await?;
 ```
 
-Downloads ~150,000+ instruments from Angel One including:
 - Indices (NIFTY, BANKNIFTY, FINNIFTY)
 - Futures (all active contracts)
 - Options (all strikes, all expiries)
@@ -175,7 +176,6 @@ let expiries = ["21DEC2023", "28DEC2023", "25JAN2024"];
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    Angel One API                             │
 │              (Instrument Master Download)                    │
 └──────────────────────┬──────────────────────────────────────┘
                        │

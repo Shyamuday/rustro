@@ -1,4 +1,8 @@
 enable_paper_trading = true
+capital = 1000000.0
+market_calendar_year = 2026
+extra_market_holidays = []
+execution_slippage_pct = 0.005
 log_level = "info"
 log_rotation = "daily"
 log_retention_days = 30
@@ -55,12 +59,6 @@ ema_period = 20
 # Leave empty to use all stocks from the JSON file
 trading_symbols = []  # e.g., ["RELIANCE", "TCS", "INFY"] or [] for all
 
-angel_one_client_code = "S736247"
-angel_one_password = "Lumia620@"
-angel_one_mpin = "1289"
-angel_one_totp_secret = "YOUR_TOTP_SECRET"
-angel_one_api_key = "TJrbZ2ba"
-angel_one_secret_key = "c3359fe8-44a8-48f7-8a49-5ef84d780ea4"
 
 [vix_mult_anchors]
 vix_12_or_below = 1.25

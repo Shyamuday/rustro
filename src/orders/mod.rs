@@ -1,6 +1,5 @@
 pub mod manager;
 pub mod validator;
 
-pub use manager::OrderManager;
+pub use manager::{OrderIntent, OrderManager};
 pub use validator::OrderValidator;
-

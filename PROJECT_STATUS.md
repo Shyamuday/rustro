@@ -1,5 +1,7 @@
 # Rustro - Project Status
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## ✅ Completed Components
 
 ### Core Infrastructure
@@ -24,7 +26,6 @@
 - [x] **Data Quality**: Gap detection and recovery
 
 ### Broker Integration
-- [x] **Angel One REST Client**: Complete API integration
   - Authentication with TOTP
   - Token management with auto-refresh
   - Order placement with retries
@@ -288,7 +289,6 @@ Built with:
 - **Reqwest** - HTTP client
 - **Serde** - Serialization
 - **Tracing** - Logging
-- **Angel One SmartAPI** - Broker integration
 
 Inspired by:
 - Event sourcing architecture

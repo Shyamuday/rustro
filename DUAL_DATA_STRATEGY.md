@@ -1,5 +1,7 @@
 # Dual Data Strategy - WebSocket + REST API
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## Why Use Both?
 
 Your system uses **both WebSocket and REST API** - this is actually the **best practice**! Here's why:
@@ -71,7 +73,6 @@ Check stop loss/target
 ### Problem 1: Subscription Limits
 ```
 WebSocket has limits on number of subscriptions:
-- Angel One: ~100-200 symbols per connection
 - You have: 200+ F&O stocks + their options
 
 If you open 5 positions:

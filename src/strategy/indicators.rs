@@ -1,74 +1,51 @@
-/// Technical indicators implementation
+/// Calculate Wilder-smoothed ADX, +DI and -DI.
 use crate::types::Bar;
 
-/// Calculate ADX (Average Directional Index) with +DI and -DI
 pub fn calculate_adx(bars: &[Bar], period: usize) -> Option<(f64, f64, f64)> {
-    if bars.len() < period + 1 {
+    if period == 0 || bars.len() < period.checked_mul(2)? {
         return None;
     }
-    
-    // Calculate True Range and Directional Movement
-    let mut tr_values = Vec::new();
-    let mut plus_dm = Vec::new();
-    let mut minus_dm = Vec::new();
-    
-    for i in 1..bars.len() {
-        let high = bars[i].high;
-        let low = bars[i].low;
-        let prev_high = bars[i - 1].high;
-        let prev_low = bars[i - 1].low;
-        let prev_close = bars[i - 1].close;
-        
-        // True Range
-        let tr = (high - low)
-            .max(f64::abs(high - prev_close))
-            .max(f64::abs(low - prev_close));
-        tr_values.push(tr);
-        
-        // Directional Movement
-        let up_move = high - prev_high;
-        let down_move = prev_low - low;
-        
-        let plus_dm_val = if up_move > down_move && up_move > 0.0 {
-            up_move
+    let mut tr = 0.0;
+    let mut plus = 0.0;
+    let mut minus = 0.0;
+    let mut dx_sum = 0.0;
+    let mut adx = 0.0;
+    let mut plus_di = 0.0;
+    let mut minus_di = 0.0;
+    let smoothing = period as f64;
+
+    for (index, pair) in bars.windows(2).enumerate() {
+        let (previous, current) = (&pair[0], &pair[1]);
+        let up = current.high - previous.high;
+        let down = previous.low - current.low;
+        let tr_sample = (current.high - current.low)
+            .max((current.high - previous.close).abs())
+            .max((current.low - previous.close).abs());
+        let plus_sample = if up > down && up > 0.0 { up } else { 0.0 };
+        let minus_sample = if down > up && down > 0.0 { down } else { 0.0 };
+        if index >= period {
+            tr -= tr / smoothing;
+            plus -= plus / smoothing;
+            minus -= minus / smoothing;
+        }
+        tr += tr_sample;
+        plus += plus_sample;
+        minus += minus_sample;
+
+        if index + 1 < period {
+            continue;
+        }
+        plus_di = if tr > 0.0 { 100.0 * plus / tr } else { 0.0 };
+        minus_di = if tr > 0.0 { 100.0 * minus / tr } else { 0.0 };
+        let di_sum = plus_di + minus_di;
+        let dx = if di_sum > 0.0 { 100.0 * (plus_di - minus_di).abs() / di_sum } else { 0.0 };
+        if index + 2 <= 2 * period {
+            dx_sum += dx;
+            adx = dx_sum / smoothing;
         } else {
-            0.0
-        };
-        
-        let minus_dm_val = if down_move > up_move && down_move > 0.0 {
-            down_move
-        } else {
-            0.0
-        };
-        
-        plus_dm.push(plus_dm_val);
-        minus_dm.push(minus_dm_val);
+            adx += (dx - adx) / smoothing;
+        }
     }
-    
-    // Smooth TR and DM using Wilder's smoothing
-    let smoothed_tr = wilder_smooth(&tr_values, period)?;
-    let smoothed_plus_dm = wilder_smooth(&plus_dm, period)?;
-    let smoothed_minus_dm = wilder_smooth(&minus_dm, period)?;
-    
-    // Calculate +DI and -DI
-    let plus_di = (smoothed_plus_dm / smoothed_tr) * 100.0;
-    let minus_di = (smoothed_minus_dm / smoothed_tr) * 100.0;
-    
-    // Calculate DX
-    let di_diff = f64::abs(plus_di - minus_di);
-    let di_sum = plus_di + minus_di;
-    
-    if di_sum == 0.0 {
-        return None;
-    }
-    
-    let dx = (di_diff / di_sum) * 100.0;
-    
-    // ADX is 14-period average of DX (would need to track DX history)
-    // For simplicity, we'll use current DX as ADX approximation
-    // In production, maintain a DX buffer and calculate proper ADX
-    let adx = dx;
-    
     Some((adx, plus_di, minus_di))
 }
 

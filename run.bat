@@ -1,16 +1,6 @@
 @echo off
-echo ========================================
-echo   Rustro Trading Bot
-echo ========================================
-echo.
-echo Starting bot in PAPER TRADING mode...
-echo You will be prompted for TOTP code.
-echo.
-cargo run --release --bin rustro
-pause
-
-
-
-
-
-
+setlocal
+cd /d "%~dp0" || exit /b 1
+echo Starting Rustro with Kotak Neo direct TOTP login.
+cargo run --locked --release --bin rustro
+exit /b %errorlevel%

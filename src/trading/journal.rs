@@ -1,0 +1,197 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::broker::BrokerOrder;
+use crate::orders::OrderIntent;
+use crate::{Config, Instrument, Position, PositionStatus, Result, TradingError};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OpenPosition {
+    pub instrument: Instrument,
+    pub position: Position,
+    pub exit_reason: Option<String>,
+}
+
+impl OpenPosition {
+    pub fn mark(&mut self, price: f64, config: &Config) {
+        let position = &mut self.position;
+        position.current_price = price;
+        let change = price - position.entry_price;
+        position.pnl = change * f64::from(position.quantity);
+        position.pnl_pct = 100.0 * change / position.entry_price;
+        if config.use_trailing_stop
+            && (position.trailing_active
+                || position.pnl_pct >= 100.0 * config.trail_activate_pnl_pct)
+        {
+            position.trailing_active = true;
+            let proposed = price * (1.0 - config.trail_gap_pct);
+            position.trailing_stop = Some(position.trailing_stop.unwrap_or(proposed).max(proposed));
+        }
+        if self.exit_reason.is_some() {
+            return;
+        }
+        self.exit_reason = if price <= position.stop_loss {
+            Some("STOP_LOSS".into())
+        } else if position.trailing_stop.is_some_and(|stop| price <= stop) {
+            Some("TRAILING_STOP".into())
+        } else if position.target.is_some_and(|target| price >= target) {
+            Some("TARGET".into())
+        } else {
+            None
+        };
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum OrderPurpose {
+    Entry(Position),
+    Exit { position_id: String, reason: String },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PendingOrder {
+    pub order: OrderIntent,
+    pub purpose: OrderPurpose,
+    pub broker_id: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ClosedTrade {
+    pub position_id: String,
+    pub symbol: String,
+    pub quantity: i32,
+    pub price: f64,
+    pub pnl: f64,
+    pub reason: String,
+    pub time: DateTime<Utc>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct TradingState {
+    pub positions: BTreeMap<String, OpenPosition>,
+    pub pending: BTreeMap<String, PendingOrder>,
+    pub last_entry: BTreeMap<String, DateTime<Utc>>,
+    pub trades: Vec<ClosedTrade>,
+}
+
+impl TradingState {
+    pub fn settle(
+        &mut self,
+        tag: &str,
+        fill: &BrokerOrder,
+        config: &Config,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let pending = self
+            .pending
+            .get(tag)
+            .ok_or_else(|| TradingError::OrderNotFound(tag.into()))?;
+        if !fill.terminal || fill.quantity < 0 || fill.quantity > pending.order.quantity {
+            return Err(TradingError::RecoveryFailed(format!(
+                "Invalid terminal fill for {tag}"
+            )));
+        }
+        if fill.quantity > 0 {
+            let price = fill
+                .average_price
+                .filter(|price| price.is_finite() && *price > 0.0)
+                .ok_or_else(|| {
+                    TradingError::RecoveryFailed(format!("Invalid fill price for {tag}"))
+                })?;
+            match &pending.purpose {
+                OrderPurpose::Entry(position) => {
+                    let mut position = position.clone();
+                    position.quantity = fill.quantity;
+                    position.entry_price = price;
+                    position.entry_time = now;
+                    position.entry_time_ms = now.timestamp_millis();
+                    position.current_price = price;
+                    position.stop_loss = price * (1.0 - config.option_stop_loss_pct);
+                    position.status = PositionStatus::Open;
+                    self.positions.insert(
+                        position.position_id.clone(),
+                        OpenPosition {
+                            instrument: pending.order.instrument.clone(),
+                            position,
+                            exit_reason: None,
+                        },
+                    );
+                }
+                OrderPurpose::Exit {
+                    position_id,
+                    reason,
+                } => {
+                    let open = self
+                        .positions
+                        .get_mut(position_id)
+                        .ok_or_else(|| TradingError::PositionNotFound(position_id.clone()))?;
+                    if fill.quantity > open.position.quantity {
+                        return Err(TradingError::RecoveryFailed(format!(
+                            "Exit exceeds open quantity for {position_id}"
+                        )));
+                    }
+                    let pnl = (price - open.position.entry_price) * f64::from(fill.quantity);
+                    self.trades.push(ClosedTrade {
+                        position_id: position_id.clone(),
+                        symbol: open.position.symbol.clone(),
+                        quantity: fill.quantity,
+                        price,
+                        pnl,
+                        reason: reason.clone(),
+                        time: now,
+                    });
+                    open.position.quantity -= fill.quantity;
+                    if open.position.quantity == 0 {
+                        self.positions.remove(position_id);
+                    }
+                }
+            }
+        }
+        self.pending.remove(tag);
+        Ok(())
+    }
+}
+
+pub struct Journal {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Journal {
+    pub fn open(path: PathBuf) -> Result<(Self, TradingState)> {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock().map_err(|error| {
+            TradingError::RecoveryFailed(format!("Cannot lock trading journal: {error}"))
+        })?;
+        let state = match std::fs::read(&path) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => TradingState::default(),
+            Err(error) => return Err(error.into()),
+        };
+        Ok((Self { path, _lock: lock }, state))
+    }
+
+    pub fn save(&self, state: &TradingState) -> Result<()> {
+        save_json(&self.path, state)
+    }
+}
+
+pub fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let temporary = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&temporary)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.flush()?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(temporary, path)?;
+    Ok(())
+}

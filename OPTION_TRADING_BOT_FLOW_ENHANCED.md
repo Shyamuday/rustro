@@ -1,5 +1,7 @@
 # Option Trading Bot Flow - Enhanced Implementation Guide
 
+> Historical design notes. For the current implementation, see [Kotak Neo setup and workflow](README.md).
+
 ## 1. System Initialization & Startup
 
 ### 1.1 Project Startup Sequence
@@ -17,19 +19,14 @@
     - **If non-trading day**: Continue with data management mode (no live trading)
 - **Step 2: Token Validation & Session Check**
   - Load stored access token from configuration
-  - Test token validity with simple API call (Angel One SmartAPI profile/portfolio endpoint)
   - **Session Duration Check**: Verify token will remain valid until market close (3:30 PM)
   - **If token invalid or expires before market close**: Proceed to auto-login
   - **If token valid for entire trading day**: Continue with system initialization
-- **Step 3: SmartAPI Session Generation**
-  - **REST Authentication**: Use Angel One SmartAPI session generation endpoint (approved flow only)
-  - **Credentials**: Provide client code, password, and TOTP per SmartAPI spec (no browser automation)
   - **Tokens**: Obtain `jwtToken` for REST and `feedToken` for WebSocket streaming
   - **Token Storage**: Save tokens to secure OS storage (e.g., Windows Credential Manager), not plaintext
 - **Step 4: Final Validation**
   - Test new token with API call
   - Verify all required permissions
-  - Initialize SmartAPI clients (REST and WebSocket) with valid tokens
   - Confirm system ready for trading
 
 ### 1.2 Configuration Loading
@@ -40,23 +37,15 @@
 - Load strategy parameters
 - Set up logging and monitoring
 
-### 1.3 Token Management & Authentication (Angel One SmartAPI)
 
-- This section supersedes token/auth notes in 1.1; follow this SmartAPI-centric flow.
 
 - **Token Validation Process**:
   - Load stored access token from secure storage
-  - Test token validity with Angel One SmartAPI account/profile endpoint
   - **Critical: Session Duration Check**: Verify token will remain valid until market close (3:30 PM)
-  - **If token invalid or expires before market close**: Generate a new session per SmartAPI
   - **If token valid for entire trading day**: Continue with system initialization
-- **SmartAPI Session Workflow**:
-  - **REST Authentication**: Use Angel One SmartAPI session generation endpoint
-  - **Credentials**: Provide client code, password, and TOTP per SmartAPI spec
   - **Tokens**: Obtain `jwtToken` for REST and `feedToken` for WebSocket streaming
   - **Secure Storage**: Store tokens in OS keychain/DPAPI; never plaintext or logs
 - **Critical: Daily Token/Session Handling**:
-  - **Token Expiry**: SmartAPI sessions typically expire daily; verify current policy in docs
   - **Pre-Market Validation**: Check token validity before 9:15 AM; refresh proactively if near expiry
   - **Session Duration Check**: Verify token will remain valid until 3:30 PM
   - **During Trading**: Monitor REST auth and WS `feedToken` health every 5 minutes
@@ -188,13 +177,7 @@
 - **Time convention**: Store times in UTC; preserve broker exchange timestamps when provided; NTP-sync system clock.
 - **Data fidelity**: WebSocket ticks are snapshots; reconcile 1m OHLC with official historical candles at EOD or on reconnect. Never interpolate options.
 
-#### 2.1.0 SmartAPI-only Data Policy (Live Trading)
 
-- All live market data, quotes, and order events will be sourced exclusively from Angel One SmartAPI (REST + WebSocket)
-- Minute bars for both underlyings and options are constructed from SmartAPI WebSocket ticks; no third‑party feeds
-- Historical candles: use SmartAPI historical endpoints where available; otherwise rely on locally persisted bars built from SmartAPI ticks
-- Option chain: build from SmartAPI instrument master + live LTP via REST/WS; subscribe to a rotating subset of strikes as per rate/subscription limits
-- OI/Greeks: if SmartAPI returns these in quotes, consume them; otherwise proceed without them (strategy must not depend on non‑available fields)
 
 ### 2.2 Underlying-Options Data Sync Strategy
 
@@ -275,9 +258,7 @@
   - **Small Gaps**: Fill gaps <5 minutes for underlying data
   - **Large Gaps**: Discard bars with gaps >10 minutes
 
-### 2.5 Angel One SmartAPI Rate Limits & Management
 
-- **Rate Limits** (verify with latest SmartAPI docs):
   - **REST (market/order)**: Enforce per-second and per-minute limits
   - **WebSocket**: Connection and subscription limits apply
   - **Historical**: Throttled; batch and cache where possible
@@ -288,7 +269,6 @@
   - **Priority System**: Critical requests (orders) get priority
 - **Optimization Strategies**:
   - **Cache Data**: Store frequently accessed data locally
-  - **Batch Requests**: Use SmartAPI bulk quote endpoints where available
   - **WebSocket Priority**: Use WebSocket for real-time data
   - **Scheduled Updates**: Update non-critical data per cadence above
 
@@ -359,7 +339,6 @@ Real-Time Candle Construction:
 
 FUNCTION BUILD_HOURLY_CANDLE(start_time, end_time):
 
-    // Get all tick data from Angel One API
     ticks = GET_TICKS_FROM_API(
         symbol: "NIFTY",
         start: start_time,
@@ -423,7 +402,6 @@ ELSE IF daily_direction == PE:
             → NO TRADE ⏳ (Wait for hourly to align back)
             → DO NOT switch to CE!
 
-Real-Time Data Flow from Angel One API:
 ────────────────────────────────────────
 
 ⚠️ CRITICAL: WebSocket has frequent gaps!
@@ -655,23 +633,19 @@ Benefits of This Approach:
 
 ```
 
-**ANGEL ONE SmartAPI: Recommended Approach**
 
 ```
 
 ═══════════════════════════════════════════════════════════
-✅ BEST PRACTICE for Angel One SmartAPI
 ═══════════════════════════════════════════════════════════
 
 PRIMARY: REST API for ALL candle data
 SECONDARY: WebSocket for LTP monitoring only
 
-Why This Works Best for Angel One:
 ───────────────────────────────────
 
 1. REST API Has Historical Endpoint ✅
 
-   - Endpoint: /rest/secure/angelbroking/historical/v1/getCandleData
    - Supports: 1h, 1d intervals (we need these)
    - Rate Limits: 3 req/sec (we use <1 req/hour)
    - Reliability: 99%+ uptime, no gaps
@@ -689,7 +663,6 @@ Why This Works Best for Angel One:
    - Per hour: 1 API call (new candle)
    - Total: ~8 calls/day (well within limits!)
 
-Implementation for Angel One:
 ─────────────────────────────
 
 9:00 AM: Load historical data via REST API
@@ -742,13 +715,11 @@ Step 1: Initial Data Loading (Before 9:15 AM)
 At 9:00 AM (15 minutes before market open):
 
 1. Load Historical Daily Data:
-   ├─ Fetch last 30 DAILY candles from Angel One REST API
    ├─ Validate: Each candle has complete OHLCV
    ├─ Calculate: Daily ADX, +DI, -DI
    └─ Store: In memory + JSON file
 
 2. Load Historical Hourly Data:
-   ├─ Fetch last 30 HOURLY candles from Angel One REST API
    ├─ Validate: Candles are properly aligned (9:15-10:15, etc.)
    ├─ Calculate: Hourly ADX, +DI, -DI
    └─ Store: In memory + JSON file
@@ -1141,9 +1112,7 @@ Key Points:
 
 ### 3.1 Token Discovery & JSON File Creation
 
-#### 3.1.1 Angel One CSV Structure
 
-Angel One CSV columns (example):
 
 ```
 
@@ -1157,7 +1126,6 @@ token,symbol,name,expiry,strike,lotsize,instrumenttype,exch_seg,tick_size
 
 **Key Fields**:
 
-- `token`: Numeric ID for Angel One API (e.g., 99926009)
 - `symbol`: Trading symbol (e.g., NIFTY23DEC23500CE)
 - `name`: Underlying name (e.g., NIFTY)
 - `expiry`: Expiry date (e.g., 26Dec2024)
@@ -1169,13 +1137,9 @@ token,symbol,name,expiry,strike,lotsize,instrumenttype,exch_seg,tick_size
 
 ```
 
-Algorithm: Download & Parse Angel One CSV
 
 1.  Download CSV:
 
-    - URL: https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json
-    - Alternative: Use Angel One's searchScrip API endpoint
-    - Save to: data/tokens/angelone_master_YYYYMMDD.csv
 
 2.  Parse CSV:
 
@@ -1572,7 +1536,6 @@ INPUT:
   - strategy_signal: "BUY_CE" (from ADX analysis)
 
 OUTPUT:
-  - token: 99926009 (exact Angel One token to trade)
 
 STEPS:
 
@@ -1615,7 +1578,6 @@ ELSE:
 
 Step 6: Validate Token
 ──────────────────────
-quote = FETCH_QUOTE(token)  // Call Angel One API
 
 IF quote.ltp == 0 OR quote.volume == 0:
     LOG_ERROR("Token inactive or illiquid:", token)
@@ -2995,7 +2957,6 @@ Algorithm: Calculate Expiry Dates
        RETURN LAST_THURSDAY_OF_MONTH(today)
 
 3. Expiry Date Format in CSV:
-   - Format: "26Dec2024" (Angel One format)
    - Convert to: "2024-12-26" for internal use
 ```
 
@@ -3005,7 +2966,6 @@ Algorithm: Calculate Expiry Dates
 {
   "metadata": {
     "created_at": "2024-12-15T10:00:00Z",
-    "source": "angel_one_csv",
     "csv_date": "2024-12-15"
   },
   "tokens": {
@@ -3191,7 +3151,6 @@ Algorithm: Validate Downloaded CSV
 ```
 1. Primary: Use today's CSV
 2. Fallback 1: Use yesterday's CSV (if today's fails)
-3. Fallback 2: Use Angel One searchScrip API (real-time)
 4. Fallback 3: Manual intervention (halt trading)
 
 Priority Order:
@@ -3205,8 +3164,6 @@ Priority Order:
 
 ```
 data/tokens/
-├── angelone_master_20250115.csv      # Today's CSV
-├── angelone_master_20250114.csv      # Yesterday's CSV (backup)
 ├── tokens_20250115.json              # Today's parsed tokens
 ├── tokens_20250114.json              # Yesterday's parsed tokens (backup)
 └── tokens_current.json               # Symlink/copy of active tokens
@@ -3218,7 +3175,6 @@ data/tokens/
 Algorithm: Rotate Old CSVs
 
 1. After successful download:
-   - Rename today's CSV → angelone_master_YYYYMMDD.csv
    - Parse and save → tokens_YYYYMMDD.json
    - Create symlink → tokens_current.json
 
@@ -3306,8 +3262,6 @@ Algorithm: Rotate Old CSVs
 ### 4.1 Volatility Detection
 
 - **VIX Monitoring**: Track INDIA VIX levels and intraday changes
-  - Resolve correct Angel One symbol/token for INDIA VIX (often "INDIAVIX"); verify via instruments dump
-  - Fetch live VIX value using SmartAPI quote/LTP endpoint
   - Subscribe to VIX via WebSocket using `feedToken`
   - **VIX Spike Detection**: Monitor VIX changes >5 points in 10 minutes
   - **VIX Circuit Breaker**: Stop trading if VIX jumps >7 points in 5 minutes
@@ -3618,7 +3572,6 @@ Algorithm: Rotate Old CSVs
   - Store order ID mapping in JSON file (state/orders.json)
   - Check for existing orders before retry
 - **Order Verification Process**:
-  - **Place Order**: Submit order via Angel One SmartAPI
   - **Get Order ID**: Store returned order ID
   - **Verify Fill**: Check order book for execution confirmation
   - **Status Validation**: Verify order status (COMPLETE, REJECTED, PENDING)
@@ -4206,12 +4159,10 @@ This enhanced version provides comprehensive guidance for implementation with in
 
 ---
 
-## 12. Rust + Angel One API Implementation Gap Analysis
 
 ### 12.9 Rust Runtime Architecture
 
 - **Crates**: `tokio` (runtime), `reqwest` (REST), `tokio-tungstenite` (WS), `serde/serde_json` (data), `thiserror` (errors), `tracing` (logging)
-- **Broker Abstraction**: Define a `Broker` trait with methods for auth, quotes, order placement, positions, and WS subscriptions. Implement `AngelOneBroker` for SmartAPI.
 - **Tasks (async services)**:
   - **Auth Service**: Manages session (`jwtToken`, `feedToken`), refresh, and secure storage
   - **Market Data Service**: REST polling + WS streaming, publishes normalized ticks and candles
@@ -4221,13 +4172,9 @@ This enhanced version provides comprehensive guidance for implementation with in
   - **Persistence Service**: Writes JSON files, handles rotation and atomic writes
 - **Communication**: Use `tokio::sync::mpsc` channels for events; define typed messages for safety
 - **State & Time**: Keep clocks NTP-synced; store timestamps in UTC, include exchange ts when available
-- **Testing**: Unit tests for indicators, integration tests with mocked SmartAPI, replay engine for WS data
 
 ### 12.1 API Integration
 
-- **Angel One API Mapping**: Document SmartAPI endpoints for auth, quotes, orders, positions, and WebSocket; note Angel One’s endpoints, authentication, and data formats.
-- **Rust SDK**: No official Rust SDK for Angel One. You must implement REST and WebSocket clients using crates like `reqwest` (HTTP) and `tokio-tungstenite` (WebSocket).
-- **Authentication**: Angel One uses OAuth2 and session tokens. Update login/session logic accordingly.
 
 ### 12.2 Rust-Specific Architecture
 
@@ -4236,15 +4183,11 @@ This enhanced version provides comprehensive guidance for implementation with in
 - **Data Storage**: Use `serde_json` for JSON file management. Implement efficient file rotation and retention logic for tick/timeframe data.
 - **Testing**: Leverage Rust’s built-in test framework for unit and integration tests, especially for trading logic and API wrappers.
 
-### 12.3 Angel One API Limitations
 
-- **Rate Limits**: Validate current SmartAPI limits; update request queuing, batching, and backoff strategies.
 - **Order Types**: Confirm support for all required order types (market, limit, bracket, cover, etc.) and execution features.
-- **WebSocket Features**: Ensure Angel One’s WebSocket provides all necessary real-time data (LTP, option chain, order status).
 
 ### 12.4 Regulatory & Compliance
 
-- **SEBI Compliance**: Implement position limits, margin checks, and audit trails in Rust. Angel One may provide some compliance data, but reporting logic must be custom-built.
 - **Tax & Legal**: Build P&L, STT, and tax reporting modules in Rust.
 
 ### 12.5 Advanced Features
@@ -4265,27 +4208,21 @@ This enhanced version provides comprehensive guidance for implementation with in
 
 ### 12.8 Documentation & API Differences
 
-- **Document Angel One API endpoints** and data models for future maintainability.
-- **Update all code references** and examples to Angel One API.
 
 ---
 
 **Summary:**  
-This gap analysis highlights the key areas to address for a robust Rust + Angel One option trading bot.  
 Prioritize API mapping, async architecture, error handling, compliance, and advanced analytics for production readiness.
 
 ## Terminology Consistency
 
-- Use `Angel One SmartAPI` consistently throughout
 - Use `jwtToken` (REST) and `feedToken` (WebSocket) for auth
-- Refer to `SmartAPI` for endpoints, quotes, and order placement
 - Rust-specific: use `tokio`, `reqwest`, `tokio-tungstenite`, `serde`, `tracing`
 
 ## 13. Go-Live Checklist & Production Readiness
 
 ### 13.1 Broker, Legal, and TOS
 
-- Confirm SmartAPI automated trading is permitted for your account; sign API agreements
 - Respect RMS constraints: freeze quantity, price bands, lot multiples, min tick
 - Validate allowed order types (MIS/CNC/NRML), intraday vs carry-forward rules
 - Keep instrument master in sync; handle symbol changes and contract rollovers
@@ -4353,7 +4290,6 @@ Prioritize API mapping, async architecture, error handling, compliance, and adva
 ### 13.11 Testing Strategy
 
 - Replay/paper mode using recorded WS data; parity checks with live logic
-- Integration tests against SmartAPI sandbox or throttled prod; mock external deps
 - Soak tests and chaos tests (network blips, WS drops, partial outages)
 - Backtest vs live: include liquidity, spread, and fees; slippage modeling
 
@@ -4377,7 +4313,6 @@ Prioritize API mapping, async architecture, error handling, compliance, and adva
 
 - **Paper Trading Behavior**:
   - Use same strategy logic and signal generation as live trading
-  - Connect to real SmartAPI for market data (prices, option chain, VIX)
   - Simulate order placement without sending to broker
   - Track virtual positions, P&L, and account balance
   - Log all simulated trades with timestamps and prices
@@ -4506,7 +4441,6 @@ Prioritize API mapping, async architecture, error handling, compliance, and adva
 - **Recovery Procedure**:
 
   - Restore from previous day's backup (created at EOD)
-  - Download missing historical data from SmartAPI
   - Reconstruct missing bars from raw tick files if available
   - Validate restored data integrity before resuming
   - If unable to restore: halt trading, manual intervention required
@@ -5247,11 +5181,6 @@ environment = "production"  # development, staging, production
 trading_mode = "paper"      # paper or live (default paper for safety)
 
 [broker]
-# Angel One SmartAPI credentials
-name = "angelone"
-api_base_url = "https://apiconnect.angelbroking.com"
-ws_url = "wss://smartapisocket.angelbroking.com"
-client_code = "${SMARTAPI_CLIENT_CODE}"  # From environment variable
 # Never store password/TOTP in config - use OS credential manager
 
 [market]
@@ -5449,9 +5378,6 @@ enable_cloud_backup = true
 
 - **Environment variables** (secondary option):
 
-  - `SMARTAPI_CLIENT_CODE`
-  - `SMARTAPI_PASSWORD` (retrieve from secure vault)
-  - `SMARTAPI_TOTP_SECRET` (retrieve from secure vault)
 
 - **Configuration references** (use placeholders):
   - `${ENV_VAR_NAME}` - replaced at runtime
@@ -6075,7 +6001,6 @@ enable_cloud_backup = true
 
 **1. Brokerage**
 
-- **Angel One Rate**: ₹20 per order (flat fee for intraday options)
 - **Applied on**: Each order (both entry and exit)
 - **Note**: Verify current broker rates as they may change
 
@@ -6121,7 +6046,6 @@ enable_cloud_backup = true
 - Lot size (units per lot)
 - Number of lots
 - Order side (Buy or Sell)
-- Broker rate per order (₹20 for Angel One)
 
 **Calculation Steps:**
 
@@ -7034,13 +6958,11 @@ HOLIDAY (weekends, holidays)
 - **Display**: Show in IST for operator
 - **Comparison**: Convert to IST for market hours validation
 
-## Appendix A. Angel One SmartAPI Endpoints and Rust Examples
 
 ### A.1 Cargo Dependencies
 
 ```toml
 [package]
-name = "smartapi-bot"
 version = "0.1.0"
 edition = "2021"
 
@@ -7067,8 +6989,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 struct LoginRequest<'a> {
-    clientcode: &'a str,
-    password: &'a str,
     totp: &'a str,
 }
 
@@ -7083,7 +7003,6 @@ struct LoginData {
     feedToken: String,
 }
 
-pub async fn smartapi_login(client: &Client, url: &str, clientcode: &str, password: &str, totp: &str) -> anyhow::Result<(String, String)> {
     let req = LoginRequest { clientcode, password, totp };
     let resp = client.post(format!("{}/login", url)).json(&req).send().await?;
     let body: LoginResponse = resp.error_for_status()?.json().await?;
@@ -7111,10 +7030,8 @@ pub async fn ltp(client: &Client, base: &str, jwt: &str, symbol: &str) -> anyhow
 use tokio_tungstenite::connect_async;
 use url::Url;
 
-pub async fn connect_ws(ws_url: &str, feed_token: &str, clientcode: &str) -> anyhow::Result<()> {
     let url = Url::parse_with_params(ws_url, &[("feedToken", feed_token), ("clientcode", clientcode)])?;
     let (ws, _) = connect_async(url).await?;
-    // subscribe message format depends on SmartAPI spec; send after connect
     // ws.send(Message::text("{\"action\":\"subscribe\",...}"));
     drop(ws);
     Ok(())
@@ -7156,14 +7073,12 @@ pub async fn candles(client: &Client, base: &str, jwt: &str, symbol: &str, inter
         .send()
         .await?;
     let v = resp.error_for_status()?.json::<serde_json::Value>().await?;
-    // adapt shape per SmartAPI response
     Ok(vec![])
 }
 ```
 
 ### A.7 Config and Secrets
 
-- Use env vars for `SMARTAPI_BASE_URL`, `SMARTAPI_WS_URL`, `SMARTAPI_CLIENT_CODE`, and store `password/TOTP` in OS vault (e.g., Windows Credential Manager via `keyring`).
 - Never log secrets. Rotate credentials periodically.
 
 ### A.8 Retry, Backoff, and Idempotency
